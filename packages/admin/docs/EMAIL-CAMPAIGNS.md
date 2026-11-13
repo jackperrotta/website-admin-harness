@@ -109,7 +109,7 @@ await db.batch([saveAuthoritativeEnquiry, statement]);
 await flushWebsiteEmailEvents(db, connection, credentials);
 ```
 
-Use `lead.created`, `service.updated`, `report.ready`, `customer.converted`, `enquiry.resolved`, and `subscription.confirmed` as defined by the typed contract. Signed reports contain fresh, scoped report values. Never forward arbitrary notes, test submissions, sensitive form fields, or browser-supplied role/consent claims as trusted events. The shared signing key and producer encryption ring stay on the server. Outbound email feedback does not contain replies; staff stop a sequence manually when a reply arrives in the monitored inbox.
+Use `lead.created`, `service.updated`, `report.ready`, `customer.converted`, `enquiry.resolved`, and `subscription.confirmed` as defined by the typed contract. Signed reports contain fresh, scoped report values. Never forward arbitrary notes, test submissions, sensitive form fields, or browser-supplied role/consent claims as trusted events. The shared signing key and producer encryption ring stay on the server. Outbound delivery feedback does not contain replies. Configure the separate reply receiver below to stop enquiry follow-ups automatically; without it, staff must stop the sequence manually.
 
 ## Workflows and reports
 
@@ -136,3 +136,31 @@ Keep the module registered in the Worker and keep its schedule running when disa
 Start in capture mode in one intended business admin. Verify existing login, users, forms, records, and all other enabled modules. Import a small reviewed list, save a template and segment, preview a representative recipient, approve a captured campaign, exercise an opt-out during a wait, and inspect the expected receipt/history. Then verify actual Cloudflare resources, sender, quota, native feedback, real Turnstile execution, and email-client rendering using designated test addresses before enabling live sending.
 
 Package/browser tests use synthetic D1/R2 data and simulated mail/challenge/feedback transports. They do not establish live DNS or inbox delivery. npm publication, remote migration, deployment, subscription provisioning, and live recipient tests remain separately authorized operations.
+
+## Reusable reply receiver and Pages pilot (1.10.0)
+
+Apply both optional module migrations, including `0002_email_replies.sql`, at the next unused installation migration numbers. Preserve old migrations and keys. A private implementation upgrading to these tables must explicitly copy its existing thread, job and receipt ledgers, preserving encrypted token bytes and the exact installation/site/origin identity. Do not create fresh tokens for outstanding messages.
+
+Use the same configuration for the admin, scheduler/sender and reply Worker:
+
+```ts
+const emailConfig = {
+  feedbackQueue: 'business-email-feedback',
+  // Add verified accountId, zoneId, sendingDomain, eventSubscriptionId and dailyLimit.
+  scheduler: 'admin' as const, // Pages; omit for a Worker that owns all required bindings.
+  replies: {domain: 'replies.example.com', prefix: 'reply', forwardTo: 'owner@example.com'}
+};
+// Admin modules: [createEmailCampaigns(emailConfig)]
+// Private cron/sender: export default createEmailCampaignWorker(manifest, emailConfig)
+// Separate Email Routing Worker: export default createEmailReplyWorker(manifest, emailConfig)
+```
+
+For Pages, bind `CAMPAIGN_DELIVERY` to the private cron/sender Worker through a Cloudflare service binding. Configure the same private `CAMPAIGN_SCHEDULER_KEY` on Pages and that Worker; preserve the existing encryption ring and identity key on all email components. Pages retains its existing analytics credentials. The minute cron signs the exact admin scheduler hook; Pages prepares records and delegates only a persisted job ID. The private Worker rechecks settings, sender, recipient, purpose, authority and workflow state before native submission. It accepts no arbitrary email content. Keep `workers_dev: false`, `preview_urls: false` and no public HTTP routes on the private Workers.
+
+Configure the native `CAMPAIGN_EMAIL` send binding on the sender Worker, restricted to the business's verified sender. Configure its feedback queue consumer and dead-letter queue, plus the real sending-domain event subscription. Keep `CAMPAIGN_SEND_ENABLED`, `CAMPAIGN_EMAIL_READY` and `CAMPAIGN_FEEDBACK_READY` at `0` until their individual checks are completed and the live test is authorized. On Pages and the sender, set `CAMPAIGN_PILOT_RECIPIENTS` to a JSON array of designated internal test addresses. This restricts every live message; malformed or empty arrays block all recipients. Normal broad sending requires deliberate removal of this pilot restriction. `CAMPAIGN_TEST_RECIPIENTS` separately restricts the admin's explicit test action.
+
+Create an Email Routing subdomain, verify the forwarding inbox, enable subaddress matching, and route the exact `reply@replies.example.com` address to the reply Worker. Preserve the business's existing inbox MX records. Reply tokens are installed on enquiry automation messages before either capture or submission. The receiver requires Cloudflare-authenticated DMARC, the matching contact sender and a retained message/thread; automatic replies and mismatched senders do not stop follow-ups. A matched reply atomically stops the enrollment and cancels pending work. The original email is forwarded to the configured inbox without storing its body in the admin. Sequential duplicate deliveries do not forward again; an interrupted external forward can require review because inbox forwarding cannot be made atomic with D1.
+
+The contact timeline shows matched replies and forwarding status; capture previews expose the actual Reply-To address. Reply metadata expires after 90 days. Preserve keys, routing and narrow receipt processing while outstanding replies exist, even when outgoing campaigns are paused. A changed contact address cannot inherit an old reply token.
+
+The Summary and Settings readiness panels distinguish configuration from verified inbox delivery. Owners can create and edit recurring report templates, audience, period and next UTC run. Wider backend windows are filtered to the requested inclusive UTC dates. Before the first live pilot, verify sender authentication, native feedback and the configured quota, then authorize a fresh message to an allowlisted inbox. Confirm provider acceptance, received email, feedback and a real reply stopping its follow-up. A capture receipt is not an inbox-delivery receipt.

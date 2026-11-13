@@ -11,6 +11,10 @@ export interface EmailModuleConfig {
     sendingDomain?: string;
     eventSubscriptionId?: string;
     dailyLimit?: number;
+    /** Required only when automatic enquiry replies are enabled. */
+    replies?: { domain: string; forwardTo: string; prefix?: string };
+    /** Pages can process alongside their existing backend grant. */
+    scheduler?: 'direct' | 'admin';
 }
 export interface EmailSettings {
     enabled: boolean;
@@ -182,6 +186,11 @@ export interface EmailWorkspace {
         deliveryReason: string;
         from: string;
         issues: string[];
+        replyReady?: boolean;
+        replyDomain?: string;
+        replyForwardTo?: string;
+        pilotRecipients?: string[];
+        checks?: Array<{id:string;label:string;status:'ready'|'missing'|'unverified';detail:string}>;
     };
     permissions: EmailPermission[];
     counts: Record<string, number>;

@@ -7,3 +7,5 @@ The maintenance contract exports the stable admin package family and typed insta
 The `./email-campaigns` entry exports validated contacts, evidence and preferences, bounded audience rules, structured templates, communication purposes, guided workflow steps, website events, account cost calculations, and workspace types. Explicit email permissions remain excluded from existing non-owner role defaults.
 
 Google Search Console contracts include performance requests, report provenance/pagination, connection status, supported types/dimensions and `search-console:manage` for connection and sitemap changes.
+
+Email module configuration also supports optional reply routing and direct/admin scheduler selection. Workspace readiness includes structured setup checks, reply configuration and pilot recipient restrictions; these describe configuration rather than proving DNS or inbox delivery.

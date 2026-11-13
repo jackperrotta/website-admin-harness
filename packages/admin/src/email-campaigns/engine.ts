@@ -1,6 +1,8 @@
 import { type EmailModuleConfig, type EmailCampaign, type EmailTemplate, type EmailContact, type EmailSegment, type EmailSettings, type EmailAutomation, type EmailPurpose, type EmailWebsiteEvent, type EmailWorkspace, emailOverage, validEmail, emailId } from '../../../contracts/src/email-campaigns.ts';
 import { userCan, type User, type AnalyticsRow } from '../../../contracts/src/index.ts';
 import { harnessRequest } from '../harness.ts';
+import {prepareReplyAddress,replySchema,pruneReplyRecords} from './replies.ts';
+import {pilotRecipients} from './shared.ts';
 import { EmailStore } from './store.ts';
 import { type CampaignEnv, type CampaignMessage, fail, keysReady, encrypt, decrypt, topicOf, publicBase, random, object, digest, emailKey } from './shared.ts';
 import { renderEmail, type EmailReport } from './render.ts';
@@ -73,13 +75,28 @@ export interface ReportSchedule {
 }
 export class EmailEngine extends EmailStore {
     constructor(env: CampaignEnv, manifest: EmailStore['manifest'], readonly config: EmailModuleConfig) { super(env, manifest); }
-    async readiness() { const schemaReady = await this.schema(), keys = keysReady(this.env), from = this.env.CAMPAIGN_FROM || '', sender = validEmail(from) && !!this.env.CAMPAIGN_EMAIL && this.env.CAMPAIGN_EMAIL_READY === '1' && !!this.config.sendingDomain && from.toLowerCase().endsWith('@' + this.config.sendingDomain), feedback = this.env.CAMPAIGN_FEEDBACK_READY === '1' && !!this.config.accountId && !!this.config.zoneId && !!this.config.eventSubscriptionId; const issues: string[] = []; if (!schemaReady)
-        issues.push('Apply the optional email migration.'); if (!keys)
-        issues.push('Configure the campaign encryption ring and stable identity key.'); if (!sender)
-        issues.push('Verify the business sender and restricted CAMPAIGN_EMAIL binding.'); if (!feedback)
-        issues.push('Configure and verify this account’s native email feedback subscription and queue.'); if (!this.config.dailyLimit)
-        issues.push('Record the actual account daily sending quota.'); if (this.env.CAMPAIGN_SEND_ENABLED !== '1')
-        issues.push('Live sending is off at the server.'); const health = schemaReady ? await this.get<{paused:boolean;reason:string}>('health','delivery') : null; if(health?.paused) issues.push('Delivery review required: '+health.reason.replaceAll('_',' ')); return { schemaReady, keysReady: keys, senderReady: sender, feedbackReady: feedback, websiteReady: !!this.env.CAMPAIGN_WEBSITE_KEY, deliveryPaused:!!health?.paused,deliveryReason:health?.reason||'', from, issues, liveReady: !health?.paused && schemaReady && keys && sender && feedback && !!this.config.dailyLimit && this.env.CAMPAIGN_SEND_ENABLED === '1' }; }
+    async readiness() {
+        const schemaReady=await this.schema(),keys=keysReady(this.env),from=this.env.CAMPAIGN_FROM||'';
+        const sender=validEmail(from)&&!!this.env.CAMPAIGN_EMAIL&&this.env.CAMPAIGN_EMAIL_READY==='1'&&!!this.config.sendingDomain&&from.toLowerCase().endsWith('@'+this.config.sendingDomain);
+        const feedback=this.env.CAMPAIGN_FEEDBACK_READY==='1'&&!!this.config.accountId&&!!this.config.zoneId&&!!this.config.eventSubscriptionId;
+        const extensionReady=await replySchema(this.env),replyReady=!!this.config.replies&&extensionReady,scheduled=this.config.scheduler!=='admin'||!!this.env.CAMPAIGN_SCHEDULER_KEY&&extensionReady,pilot=pilotRecipients(this.env);
+        const health=schemaReady?await this.get<{paused:boolean;reason:string}>('health','delivery'):null;
+        const checks:NonNullable<EmailWorkspace['readiness']['checks']>=[
+          {id:'schema',label:'Email storage',status:schemaReady&&(!(this.config.replies||this.config.scheduler==='admin')||extensionReady)?'ready':'missing',detail:'Required additive migrations; existing records are preserved.'},
+          {id:'keys',label:'Protected campaign keys',status:keys?'ready':'missing',detail:'Encryption and contact identity keys configured.'},
+          {id:'sender',label:'Outbound sender configuration',status:sender?'ready':'missing',detail:'Restricted native sender and operator readiness; this is not proof of delivery.'},
+          {id:'feedback',label:'Delivery feedback configuration',status:feedback?'ready':'missing',detail:'Account, domain, subscription and operator readiness must match the consumer.'},
+          {id:'quota',label:'Account sending quota',status:this.config.dailyLimit?'ready':'missing',detail:'Record the quota verified in this business account.'},
+          {id:'scheduler',label:'Scheduled processing',status:scheduled?'ready':'missing',detail:this.config.scheduler==='admin'?'Authenticated admin scheduler configured.':'Private Worker or installation cron required.'},
+          {id:'replies',label:'Enquiry reply routing',status:replyReady?'ready':this.config.replies?'missing':'unverified',detail:replyReady?'Reply tokens prepared before submission. Verify DNS and inbox forwarding separately.':'Automatic reply routing is not configured.'},
+          {id:'pilot',label:'Live pilot recipients',status:pilot?.length?'ready':pilot?'missing':'unverified',detail:pilot?.length?'All live messages are restricted to the configured pilot recipients.':'No pilot allowlist configured. Use one before an initial live test.'},
+          {id:'delivery',label:'Outbound inbox acceptance',status:'unverified',detail:'An operator must verify a real outbound pilot, recipient inboxes and lifecycle feedback. Readiness flags do not prove these checks.'},
+          {id:'sending',label:'Server sending switch',status:this.env.CAMPAIGN_SEND_ENABLED==='1'?'ready':'missing',detail:this.env.CAMPAIGN_SEND_ENABLED==='1'?'Server permits eligible live submissions.':'Live sending is disabled.'}
+        ];
+        const required=checks.filter(c=>['schema','keys','sender','feedback','quota','scheduler','sending'].includes(c.id)||c.id==='replies'&&!!this.config.replies||c.id==='pilot'&&pilot!==null);
+        const issues=required.filter(c=>c.status!=='ready').map(c=>c.label+': '+c.detail);if(health?.paused)issues.push('Delivery review required: '+health.reason.replaceAll('_',' '));
+        return {schemaReady,keysReady:keys,senderReady:sender,feedbackReady:feedback,websiteReady:!!this.env.CAMPAIGN_WEBSITE_KEY,deliveryPaused:!!health?.paused,deliveryReason:health?.reason||'',from,issues,liveReady:!health?.paused&&issues.length===0,replyReady,replyDomain:this.config.replies?.domain,replyForwardTo:this.config.replies?.forwardTo,pilotRecipients:pilot||[],checks};
+    }
     async workspace(user: User): Promise<EmailWorkspace> { const readiness = await this.readiness(), settings = await this.settings(); await this.seedTemplates(); const counts: Record<string, number> = {}; for (const row of (await this.sql('SELECT state,count(*) n FROM email_jobs WHERE site_id=? GROUP BY state', this.site).all<{
         state: string;
         n: number;
@@ -252,6 +269,9 @@ export class EmailEngine extends EmailStore {
                     message.text = message.text.replaceAll(url, target);
                 }
             }
+            message.headers={...message.headers,'X-Vitris-Message':id};
+            if(!payload.testRecipient&&!payload.confirmationToken)await prepareReplyAddress(this.env,this.manifest,this.config,claimed,message);
+            const pilot=pilotRecipients(this.env);if(claimed.mode==='send'&&pilot&&!pilot.includes(message.to.toLowerCase()))return await this.release(claimed,lease,'blocked','pilot_recipient_not_allowed');
             const cipher = await encrypt(this.env, this.scope + '|message|' + id, message), now = Date.now(), daily = Math.min(settings.dailyLimit, Math.max(0, (this.config.dailyLimit || settings.dailyLimit) - settings.reservedDaily)), monthly = settings.monthlyLimit - settings.otherAccountEmails;
             if (daily < 1 || monthly < 1)
                 return await this.release(claimed, lease, 'pending', 'reserved_quota', 3600000);
@@ -456,13 +476,16 @@ export class EmailEngine extends EmailStore {
                     const data = await harnessRequest(this.manifest, this.env, 'analytics', { days: schedule.days });
                     if (data.source !== 'connected' || data.generatedAt && Date.now() - Date.parse(data.generatedAt) > 86400000)
                         fail(503, 'report_stale', 'The website report is unavailable or stale.');
+                    if(data.days<schedule.days)fail(503,'report_window','The backend does not cover the requested period.');
                     rows = data.rows;
                 }
                 else {
-                    rows = (await this.sql('SELECT day,views,visitors,enquiries FROM analytics_daily WHERE site_id=? AND day>=? AND day<=? ORDER BY day', this.site, new Date(Date.now() - schedule.days * 86400000).toISOString().slice(0, 10), until).all<AnalyticsRow>()).results;
+                    rows = (await this.sql('SELECT day,views,visitors,enquiries FROM analytics_daily WHERE site_id=? AND day>=? AND day<=? ORDER BY day', this.site, new Date(Date.parse(until) - (schedule.days-1) * 86400000).toISOString().slice(0, 10), until).all<AnalyticsRow>()).results;
                     if (!rows.length || Date.now() - Date.parse(rows.at(-1)!.day) > 2 * 86400000)
                         fail(503, 'report_stale', 'Fresh local website analytics are unavailable.');
                 }
+                const since=new Date(Date.parse(until)-(schedule.days-1)*86400000).toISOString().slice(0,10);
+                rows=rows.filter(row=>row.day>=since&&row.day<=until);
                 if (!rows.length)
                     fail(503, 'report_empty', 'No fresh report data is available.');
                 if(rows.some(row=>!/^\d{4}-\d\d-\d\d$/.test(row.day)||!Number.isFinite(Date.parse(row.day))||row.day>until||[row.views,row.visitors,row.enquiries].some(value=>!Number.isFinite(value)||value<0))||Math.max(...rows.map(row=>Date.parse(row.day)))<Date.now()-2*86400000)
@@ -522,6 +545,7 @@ export class EmailEngine extends EmailStore {
         catch { }
     } }
     async housekeeping() {
+        await pruneReplyRecords(this.env,this.manifest);
         await this.sql('DELETE FROM email_limits WHERE site_id=? AND expires_at<?', this.site, Date.now()).run();
         await this.sql('DELETE FROM email_tokens WHERE site_id=? AND expires_at<?', this.site, Date.now()).run();
         await this.sql("DELETE FROM email_events WHERE site_id=? AND created_at<? AND type LIKE 'cf.email.%'", this.site, Date.now() - 90 * 86400000).run();

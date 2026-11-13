@@ -1,0 +1,11 @@
+# Reusable transactional email pilot
+
+Implement business-configured native reply routing with tokens prepared before capture/submission, retained reply receipts, and scoped timeline access. Add an optional additive migration; preserve the existing Vitris reply token context and migrate its private ledgers explicitly. No public package may contain installation data.
+
+Existing Workers can send directly. Existing Pages retain their backend credentials: a signed scheduler tick runs processing in the admin, and an authenticated service binding delegates an already-prepared, encrypted D1 job to a private native email Worker. The dispatcher independently checks disabled sending, exact installation, owner authority, recipient eligibility and one-time dispatch; it accepts job IDs, never arbitrary message bodies. Native feedback remains isolated and available when the module is disabled. No external provider, production login fallback, or public dispatch endpoint.
+
+Extend existing admin panels with verified-versus-configured readiness evidence, reply/forwarding timeline, readable message outcomes, editable report schedules and explicit pilot restrictions. Owner-only permissions remain unchanged. Narrow reports to the requested UTC dates after authoritative identity validation.
+
+Build release 1.10.0 archives with package-specific release notes; run npm run check and packed acceptance outside the workspace. Update only Vitris using the reviewed artifacts, additive migration and protected existing keys, with capture mode and all live flags remaining zero. Verify preserved accounts, reports, old reply tokens and capture processing after deployment. No outbound live tests or npm publication are authorized by this packaging task alone.
+
+Validation: `npm run release:pack` completed with 283 passing tests, including scoped permissions, disabled modules, reply matching/forwarding, private delivery replay/ambiguity, scheduler authentication, report windows, and desktop/mobile owner controls. `npm run release:verify-packed` passed against the exact 1.10.0 archives installed outside this workspace. Source and archives contain no business-specific credentials or contact records. Registry publication was not performed for this task.

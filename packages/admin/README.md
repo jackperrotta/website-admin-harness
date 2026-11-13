@@ -136,3 +136,7 @@ Enable the optional `search-console` connection to connect Google in Settings an
 ## Owner-managed billing setup
 
 The optional `@tryvitris/website-admin-harness/billing/managed` export provides `createManagedStripeBilling()` for encrypted Stripe connections, fixed-price creation/import, customer portal policies and explicit live activation in Billing Settings. Each installation owns its account, settings, keys and customer grants. Setup does not charge customers or enable billing on other installations. Apply the optional billing settings and health migrations, retain a unique private encryption key, and follow `agent/refs/billing.md` for readiness, activation and recovery. Stripe account-wide retry/email/tax reviews are recorded explicitly; they are not silently configured by the harness.
+
+## Transactional email pilot controls
+
+The optional `/email-campaigns` module includes a reusable Cloudflare reply receiver, pre-send enquiry reply tokens, scoped forwarding history, editable recurring reports and setup readiness controls. Pages can use signed scheduling and a private native sender through a service binding. Pilot recipient restrictions and independent send gates remain enforced. See [the email module guide](https://github.com/jackperrotta/website-admin-harness/blob/main/docs/EMAIL-CAMPAIGNS.md); enabling a module does not enable live delivery.

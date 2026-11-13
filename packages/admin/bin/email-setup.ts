@@ -50,7 +50,7 @@ export async function emailSetup(options: {
         for (const file of prepared.files) {
             const rel = relative(root, resolve(file.path)).replaceAll('\\', '/');
             const website = options.site && resolve(file.path) === resolve(options.site, 'launch.json');
-            if (!website && (isAbsolute(rel) || rel.startsWith('..') || !/^(admin\.(config|local)\.json|worker(\.local)?\.ts|wrangler(\.local)?\.jsonc|modules\/email-campaigns\/index\.ts|migrations\/\d{4}_email_campaigns\.sql)$/.test(rel)))
+            if (!website && (isAbsolute(rel) || rel.startsWith('..') || !/^(admin\.(config|local)\.json|worker(\.local)?\.ts|wrangler(\.local)?\.jsonc|modules\/email-campaigns\/index\.ts|migrations\/\d{4}_email_(campaigns|replies)\.sql)$/.test(rel)))
                 throw Error('Email plan contains an unrelated target path.');
             let parent = resolve(file.path);
             for (;;) {
@@ -132,6 +132,7 @@ export async function emailSetup(options: {
     const files: FileChange[] = [{ path: manifestPath, before: manifestText, after: JSON.stringify(nextManifest, null, 2) + '\n' }, { path: workerPath, before: worker, after: nextWorker }, { path: wranglerPath, before: wranglerText, after: JSON.stringify(nextWrangler, null, 2) + '\n' }, { path: modulePath, before: existingModule, after: moduleText }];
     if (!migrations.some(f => f.endsWith('_email_campaigns.sql')))
         files.push({ path: migrationPath, before: null, after: await read(join(packageRoot, 'modules/email-campaigns/migrations/0001_email_campaigns.sql')) });
+    if (!migrations.some(f=>f.endsWith('_email_replies.sql'))) files.push({path:join(root,'migrations',String(number+(migrations.some(f=>f.endsWith('_email_campaigns.sql'))?0:1)).padStart(4,'0')+'_email_replies.sql'),before:null,after:await read(join(packageRoot,'modules/email-campaigns/migrations/0002_email_replies.sql'))});
     if (options.site) {
         const siteRoot = resolve(options.site), launchPath = join(siteRoot, 'launch.json'), before = await read(launchPath), launch = JSON.parse(before) as Record<string, unknown>;
         if (local && !isLoopback(manifest.site.origin))

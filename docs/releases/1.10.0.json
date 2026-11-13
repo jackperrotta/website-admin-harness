@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "version": "1.10.0",
+  "packages": {
+    "runtime": {
+      "title": "Reusable transactional email pilot and reply controls",
+      "notesScope": "package",
+      "notes": [
+        "Adds an optional Cloudflare inbound reply Worker with encrypted per-enrollment Reply-To tokens prepared before delivery, authenticated sender matching, automatic enquiry follow-up cancellation and deduplicated forwarding receipts.",
+        "Adds signed admin scheduling and private prepared-job delivery for Pages installations, with independent sender gates, pilot recipient restrictions and durable protection against ambiguous or repeated submissions.",
+        "Adds admin readiness checks, reply and forwarding history, captured Reply-To previews and editable recurring report schedules. Report totals are restricted to the requested inclusive date window.",
+        "Adds optional additive reply, scheduler and dispatch migrations and installation guidance. Existing capture records never become live messages; newsletter delivery and non-owner permissions remain disabled."
+      ]
+    },
+    "contracts": {
+      "title": "Typed email reply, scheduler and pilot readiness configuration",
+      "notesScope": "package",
+      "notes": ["Adds optional reply routing and scheduler configuration to the email module contract, plus structured readiness checks and pilot recipient metadata for the admin. Existing module configurations remain compatible."]
+    },
+    "initializer": {
+      "title": "Initialize with the transactional email pilot runtime",
+      "notesScope": "package",
+      "notes": ["Version/dependency-only update pinning runtime 1.10.0. Email remains an explicit optional installation module; initialization does not provision mail resources, enable sending or migrate existing customer records."]
+    }
+  }
+}

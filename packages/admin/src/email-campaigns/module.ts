@@ -1,3 +1,6 @@
+import {deliveryEnvironment,scheduledAdminTick,acceptSchedulerTick,schedulerPath,dispatchPreparedJob} from './transport.ts';
+import {replySchema} from './replies.ts';
+export {createEmailReplyWorker} from './replies.ts';
 import { parseEmailAutomation, parseEmailCampaign, parseEmailContact, parseEmailSegment, parseEmailSettings, parseEmailTemplate, emailId, starterEmailTemplates, type EmailModuleConfig, type EmailTemplate, type EmailCampaign, type EmailSegment, type EmailContact, type EmailAutomation, type EmailWebsiteEvent } from '../../../contracts/src/email-campaigns.ts';
 import { config as configuration, base, publicBase, handled, readBody, fail, checkRevision, object, decrypt, csvCell } from './shared.ts';
 import type { AdminModule, ModuleContext } from '../worker.ts';
@@ -15,11 +18,11 @@ export function createEmailCampaigns(input: EmailModuleConfig): AdminModule {
     const config = configuration(input), service = (c: {
         env: unknown;
         manifest: ModuleContext['manifest'];
-    }) => new EmailEngine(c.env as CampaignEnv, c.manifest, config);
+    }) => new EmailEngine(deliveryEnvironment(c.env as CampaignEnv,c.manifest), c.manifest, config);
     const route = (name: string, methods: string[], run: (s: EmailEngine, r: Request) => Promise<Response>, retain = false) => ({ path: publicBase + '/' + name, methods, ...(retain ? { retainWhenDisabled: true as const } : {}), handle: (c: Parameters<NonNullable<AdminModule['publicRoutes']>[number]['handle']>[0]) => run(service(c), c.request) });
     return { id: 'email-campaigns', version: 1, label: 'Email campaigns', permission: 'email-campaigns:read', description: 'Cloudflare-only customer reports, communication templates, and website workflows.', ui: 'email-campaigns',
         publicRoutes: [route('preferences', ['GET', 'POST'], (s, r) => preferenceRoute(s, r), true), route('confirm', ['GET', 'POST'], (s, r) => preferenceRoute(s, r, true)), route('signup', ['OPTIONS', 'POST'], signupRoute), route('asset', ['GET'], assetRoute, true), route('click', ['GET'], clickRoute, true)],
-        hooks: [{ path: base + '/hooks/website', handle: c => websiteEventRoute(service(c), c.request) }],
+        hooks: [{path:schedulerPath,handle:c=>acceptSchedulerTick(c.request,c.env as CampaignEnv,c.manifest,config)},{ path: base + '/hooks/website', handle: c => websiteEventRoute(service(c), c.request) }],
         queue: { name: config.feedbackQueue, retainWhenDisabled: true, handle: (batch, env, manifest) => service({ env, manifest }).feedback(batch) },
         scheduled: (env, manifest) => service({ env, manifest }).tick(),
         maintenance: async (env,manifest)=>{await service({env,manifest}).retentionTick();},
@@ -67,7 +70,8 @@ export function createEmailCampaigns(input: EmailModuleConfig): AdminModule {
                     const id = recordId(url.searchParams.get('contact'));
                     if (!await s.contact(id))
                         fail(404, 'not_found', 'Contact not found.');
-                    return Response.json({ jobs: (await s.sql('SELECT id,state,reason,purpose,created_at,updated_at FROM email_jobs WHERE site_id=? AND contact_id=? ORDER BY created_at DESC LIMIT 200', s.site, id).all()).results, preferences: (await s.sql('SELECT topic,status,evidence_json,updated_at FROM email_preferences WHERE site_id=? AND contact_id=?', s.site, id).all()).results, enrollments: (await s.sql('SELECT id,automation_id,step,state,due_at FROM email_enrollments WHERE site_id=? AND contact_id=?', s.site, id).all()).results });
+                    const replies=await replySchema(c.env as CampaignEnv)?(await s.sql('SELECT r.enrollment_id,r.outcome,r.created_at,r.forwarded_at FROM email_reply_receipts r JOIN email_reply_threads t ON t.site_id=r.site_id AND t.enrollment_id=r.enrollment_id WHERE r.site_id=? AND t.contact_id=? ORDER BY r.created_at DESC LIMIT 100',s.site,id).all()).results:[];
+                    return Response.json({ replies, jobs: (await s.sql('SELECT id,state,reason,purpose,created_at,updated_at FROM email_jobs WHERE site_id=? AND contact_id=? ORDER BY created_at DESC LIMIT 200', s.site, id).all()).results, preferences: (await s.sql('SELECT topic,status,evidence_json,updated_at FROM email_preferences WHERE site_id=? AND contact_id=?', s.site, id).all()).results, enrollments: (await s.sql('SELECT id,automation_id,step,state,due_at FROM email_enrollments WHERE site_id=? AND contact_id=?', s.site, id).all()).results });
                 }
                 if(path==='/export'){
                     c.require('email-contacts:export');const kind=url.searchParams.get('kind')||'contacts';
@@ -324,6 +328,6 @@ export function createEmailCampaigns(input: EmailModuleConfig): AdminModule {
         }) };
 }
 /** Private consumer/scheduler for existing Pages installations. No public routes or inbox. */
-export function createEmailCampaignWorker(input: unknown, options: EmailModuleConfig) { const manifest = parseManifest(input), config = configuration(options); return { fetch() { return new Response('Not found', { status: 404 }); }, async scheduled(_controller: ScheduledController, env: CampaignEnv) { if (manifest.modules.includes('email-campaigns'))
-        await new EmailEngine(env, manifest, config).tick(); else await new EmailEngine(env,manifest,config).retentionTick(); }, async queue(batch: MessageBatch<unknown>, env: CampaignEnv) { if (batch.queue !== config.feedbackQueue)
+export function createEmailCampaignWorker(input: unknown, options: EmailModuleConfig) { const manifest = parseManifest(input), config = configuration(options); return { fetch(request?:Request,env?:CampaignEnv) { return request&&env?dispatchPreparedJob(request,env,manifest,config):new Response("Not found",{status:404}); }, async scheduled(_controller: ScheduledController, env: CampaignEnv) { if (manifest.modules.includes('email-campaigns'))
+        {if(config.scheduler==='admin')await scheduledAdminTick(env,manifest);else await new EmailEngine(env, manifest, config).tick();} else await new EmailEngine(env,manifest,config).retentionTick(); }, async queue(batch: MessageBatch<unknown>, env: CampaignEnv) { if (batch.queue !== config.feedbackQueue)
         throw Error('Unexpected campaign feedback queue.'); await new EmailEngine(env, manifest, config).feedback(batch); } }; }

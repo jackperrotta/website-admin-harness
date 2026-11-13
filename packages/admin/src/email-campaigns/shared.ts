@@ -77,7 +77,10 @@ export function config(input: EmailModuleConfig): EmailModuleConfig { if (!input
     if (input[key] !== undefined && !/^[a-zA-Z0-9_-]{1,100}$/.test(input[key]!))
         throw Error('Invalid email account configuration.'); if (input.sendingDomain && !/^[a-z0-9.-]+\.[a-z]{2,63}$/.test(input.sendingDomain))
     throw Error('Invalid sending domain.'); if (input.dailyLimit !== undefined && (!Number.isInteger(input.dailyLimit) || input.dailyLimit < 1 || input.dailyLimit > 100000))
-    throw Error('Invalid account daily email quota.'); return { ...input }; }
+    throw Error('Invalid account daily email quota.');
+    if(input.scheduler!==undefined&&!['direct','admin'].includes(input.scheduler))throw Error('Invalid email scheduler.');
+    if(input.replies&&(!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(input.replies.domain)||!validEmail(input.replies.forwardTo)||!/^[a-z][a-z0-9-]{0,14}$/.test(input.replies.prefix||'reply')))throw Error('Configure a reply domain, prefix and verified forwarding inbox.');
+    return { ...input }; }
 export function escapeHtml(value: string) { return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;'); }
 export function csvCell(value: unknown) { const s = String(value ?? ''); return '"' + (/^[\s]*[=+\-@\t\r]/.test(s) ? "'" + s : s).replaceAll('"', '""') + '"'; }
 export function parseCsv(input: string): string[][] { if (input.length > 1500000)
@@ -114,3 +117,9 @@ export function parseCsv(input: string): string[][] { if (input.length > 1500000
     return fail(400, 'csv_format', 'Close the quoted CSV field.'); row.push(value); if (row.some(x => x.length))
     rows.push(row); return rows; }
 export type { AdminModule, ModuleContext };
+
+export function pilotRecipients(env:CampaignEnv):string[]|null {
+ if(env.CAMPAIGN_PILOT_RECIPIENTS===undefined)return null;
+ try{const value=JSON.parse(env.CAMPAIGN_PILOT_RECIPIENTS);if(Array.isArray(value)&&value.length>0&&value.length<=20&&value.every(validEmail))return [...new Set(value.map((v:string)=>v.toLowerCase()))];}catch{}
+ return [];
+}
