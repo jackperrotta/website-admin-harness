@@ -11,6 +11,8 @@ import {pathToFileURL} from 'node:url';
 import {createPortfolioFixture} from './client-portfolio-fixture.ts';
 import {createBillingPair} from './billing-fixture.ts';
 import {stripePair} from './stripe-fixture.ts';
+import {stripeFixture} from './stripe-fixture.ts';
+import {chromium} from 'playwright';
 import {setupFixture} from './billing-setup-fixture.ts';
 import {accountFixture,syntheticPassword} from './accounts-fixture.ts';
 import {webmasterFixture,webmasterConfig} from './webmaster-fixture.ts';
@@ -38,6 +40,8 @@ test('packed npm packages scaffold an external installation, agent kit, and safe
   const runtime=await pack('packages/admin'),initializer=await pack('packages/create-admin'),contracts=await pack('packages/contracts');
   for(const packed of [runtime,initializer,contracts])await assertSafeArchive(join(root,packed.filename));
   const paths=runtime.files.map(x=>x.path);
+  for(const file of ['dist/ui-shell/index.js','dist/ui-shell/index.css','dist/ui-shell/index.d.ts','migrations/0015_customer_accounts.sql',
+    'modules/billing/migrations/0016_billing_company_accounts.sql','agent/refs/customers.md'])assert.ok(paths.includes(file),'Missing packed customer account or UI file: '+file);
   assert.ok(paths.includes('dist/worker.js')&&paths.includes('dist/client/index.html')&&paths.includes('agent/WORKFLOW.md'));
   for (const file of ['migrations/0014_chatgpt_business.sql', 'agent/refs/chatgpt-business.md']) assert.ok(paths.includes(file), 'Missing packed ChatGPT Business file: '+file);
   for(const file of ['migrations/0012_search_console.sql','migrations/0013_search_console_app.sql','dist/search-console.js','dist/search-console.d.ts','dist/search-console-env.d.ts','dist/contracts/search-console.d.ts','agent/refs/search-console.md'])assert.ok(paths.includes(file),'Missing packed Search Console file: '+file);
@@ -78,7 +82,46 @@ test('packed npm packages scaffold an external installation, agent kit, and safe
   assert.ok(!paths.some(path=>path.startsWith('bin/') && path.endsWith('.ts')));
   assert.ok(paths.every(x=>!x.startsWith('dist/types/')&&!x.endsWith('.map')));
   const tool=join(root,'tool');await mkdir(tool);
-  npm(['install','--ignore-scripts','--no-audit','--no-fund',join(root,runtime.filename),join(root,initializer.filename),join(root,contracts.filename)],tool);
+  const viteVersion=JSON.parse(await readFile('node_modules/vite/package.json','utf8')).version;
+  npm(['install','--ignore-scripts','--no-audit','--no-fund',join(root,runtime.filename),join(root,initializer.filename),join(root,contracts.filename),'vite@'+viteVersion],tool);
+  const runtimeRoot=join(tool,'node_modules/@tryvitris/website-admin-harness'),assetDirectory=join(tool,'public');
+  const ui=join(tool,'ui');await mkdir(ui);
+  await writeFile(join(ui,'index.html'),'<!doctype html><html><meta name="viewport" content="width=device-width"><div id="root"></div><script type="module" src="/main.tsx"></script></html>');
+  await writeFile(join(ui,'main.tsx'),`import {mountAdmin} from '@tryvitris/website-admin-harness/ui';
+    import '@tryvitris/website-admin-harness/ui/styles.css';
+    mountAdmin(document.querySelector('#root'),{moduleIds:['demo-advertisers'],screens:[{id:'demo-advertisers',load:()=>import('./advertisers.tsx')}]});`);
+  await writeFile(join(ui,'advertisers.tsx'),`import {useEffect,useState} from 'react';
+    import type {AdminScreenProps} from '@tryvitris/website-admin-harness/ui';
+    export default function Advertisers({request,query,navigate,can}:AdminScreenProps){
+      const [name,setName]=useState('');useEffect(()=>{void request<{rows:{name:string}[]}>().then(data=>setName(data.rows[0].name));},[]);
+      return <section><h1>{name||'Loading advertisers'}</h1><p>{query.get('view')||'List'}</p>
+        {can('demo:crm:read')&&<button onClick={()=>navigate(new URLSearchParams({view:'contacts'}))}>Contacts</button>}</section>;
+    }`);
+  execFileSync(process.execPath,[join(runtimeRoot,'bin/admin.mjs'),'build-ui','--dir',tool],{cwd:tool,encoding:'utf8'});
+  const custom=await stripeFixture({runtimeRoot,assetDirectory,customModule:true,customers:true,config:{invoiceOnly:true,invoiceTimezone:'UTC',prices:[]}});
+  const browser=await chromium.launch();
+  try {
+    const context=await browser.newContext({viewport:{width:390,height:800}});
+    const editor=custom.cookies.editor.split('=');
+    await context.addCookies([{name:editor[0],value:editor[1],url:custom.origin}]);
+    const page=await context.newPage();
+    await page.goto(custom.origin+'/#demo-advertisers?view=account');
+    await page.getByRole('heading',{name:'Demo advertiser'}).waitFor();
+    await page.getByText('account',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Contacts',exact:true}).click();
+    await page.getByText('contacts',{exact:true}).waitFor();
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await context.clearCookies();
+    const analyst=custom.cookies.analyst.split('=');
+    await context.addCookies([{name:analyst[0],value:analyst[1],url:custom.origin}]);
+    await page.reload();
+    await page.getByRole('heading',{name:'Your website, at a glance.'}).waitFor();
+    assert.equal(await page.getByRole('link',{name:'Advertisers',exact:true}).count(),0);
+    assert.equal((await custom.app.dispatchFetch(custom.origin+'/api/modules/demo-advertisers',{headers:{cookie:custom.cookies.analyst}})).status,403);
+    await page.goto(custom.origin+'/customer');
+    await page.getByRole('heading',{name:'Customer portal'}).waitFor();
+    await page.getByRole('button',{name:'Sign in',exact:true}).waitFor();
+  }finally{await browser.close();await custom.app.dispose();}
   const search=await searchConsoleFixture(join(tool,'node_modules/@tryvitris/website-admin-harness'));
   try{await search.connect();const report=await search.request('/api/search-console/report',undefined,'analyst');assert.equal(report.status,200);assert.equal((await report.json() as {source:string}).source,'google-search-console');assert.equal((await search.request('/api/search-console/connect',{},'analyst')).status,403);}finally{await search.dispose();}
   for(const name of ['website-admin-harness','website-admin-contracts','create-website-admin-harness']){const directory=join(tool,'node_modules/@tryvitris',name),notes=JSON.parse(await readFile(join(directory,'vitris-release.json'),'utf8'));assert.equal(notes.documentation,await readFile(join(directory,'README.md'),'utf8'),'Release documentation must match the actual package README');}

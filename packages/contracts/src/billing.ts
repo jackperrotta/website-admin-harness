@@ -1,5 +1,5 @@
 /** Local preview contracts. These are not a production Stripe integration. */
-export const billingPermissions = ['billing:read', 'billing:customers:write', 'billing:catalog:read', 'billing:subscriptions:write', 'billing:invoices:write', 'billing:collect', 'billing:connection:manage', 'account-billing:read', 'account-billing:manage'] as const;
+export const billingPermissions = ['billing:read', 'billing:customers:write', 'billing:catalog:read', 'billing:subscriptions:write', 'billing:invoices:read', 'billing:invoices:write', 'billing:invoices:send', 'billing:collect', 'billing:connection:manage', 'account-billing:read', 'account-billing:manage'] as const;
 export interface BillingCustomer {id: string; name: string; contact: string; email: string; initials: string; color: string; websites: string[]; note: string}
 export interface BillingPlan {id: string; name: string; description: string; amount: number; interval: 'month' | 'year'; features: string[]; selfService: boolean}
 export interface BillingSubscription {id: string; customerId: string; planId: string; status: 'active' | 'past_due' | 'trialing' | 'canceled'; renewal: string; cancelAtPeriodEnd: boolean; scheduledPlanId: string | null}

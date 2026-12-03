@@ -32,3 +32,5 @@ For repeatable client onboarding, use refs/reporting-pairing.md�s 1.4.0 Add we
 Before maintenance and publication, run the installation update check and read `refs/package-updates.md`. Prepare and test compatible pinned updates; reuse existing daily care and follow existing publication permissions. Missing release or deployed-version evidence is unknown. Never overwrite authored configuration as a kit refresh.
 
 Read `refs/email-campaigns.md` before enabling customer email, changing communication purposes, configuring native feedback, connecting website events, or editing templates/audiences. Preserve capture/send mode, exact per-business accounts, suppressions, and existing authentication and appointment mail.
+
+Read `refs/customers.md` before enabling a customer portal, giving staff access to company contacts, accepting private artwork or linking company invoices. Review the installation’s mail, storage, provider and migration settings individually.

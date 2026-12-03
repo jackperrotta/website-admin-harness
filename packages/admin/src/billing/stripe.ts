@@ -1,6 +1,7 @@
 import {isLoopback,isObject} from '../../../contracts/src/index.ts';
 import type {AdminManifest} from '../../../contracts/src/index.ts';
 import type {StripeBillingConfig,BillingAccountConfig} from '../../../contracts/src/stripe-billing.ts';
+import {validInvoiceTimezone} from './due-date.ts';
 export const stripeApiVersion='2026-10-28.endive';
 export interface StripeBillingEnv {DB:D1Database;MODE?:string;STRIPE_SECRET_KEY?:string;STRIPE_WEBHOOK_SECRET?:string;BILLING_LIVE_WRITES?:string;BILLING_HTTP?:Pick<Fetcher,'fetch'>;BILLING_FIXTURE_MODE?:string;BILLING_ACCOUNT_TOKEN?:string;BILLING_ACCOUNT_HTTP?:Pick<Fetcher,'fetch'>}
 export class BillingError extends Error {status:number;code:string;uncertain:boolean;constructor(status:number,code:string,message:string,uncertain=false){super(message);this.status=status;this.code=code;this.uncertain=uncertain;}}
@@ -12,6 +13,9 @@ export function configuration(input:StripeBillingConfig):Readonly<StripeBillingC
   if(!isObject(input)||!id(input.accountId,'acct')||!['test','live'].includes(input.mode)||!/^[a-z]{3}$/.test(input.currency)||!Array.isArray(input.prices)||input.prices.length>50||input.prices.some(p=>!id(p,'price'))||new Set(input.prices).size!==input.prices.length||input.portalConfigurationId&&!id(input.portalConfigurationId,'bpc')||input.allowLiveWrites!==undefined&&typeof input.allowLiveWrites!=='boolean')throw Error('Provide an account, mode, currency and explicit approved Stripe price IDs.');
   for(const grant of input.grants||[])if(!/^[\w-]{1,80}$/.test(grant.id)||!/^[a-f0-9]{64}$/.test(grant.tokenHash)||!grant.customerId||!grant.installationId||!grant.siteId||!exactOrigin(grant.adminOrigin)||typeof grant.manage!=='boolean'||typeof grant.enabled!=='boolean')throw Error('Provide a complete installation-scoped billing grant.');
   if(new Set((input.grants||[]).map(g=>g.id)).size!==(input.grants||[]).length)throw Error('Billing grant IDs must be unique.');
+  if(input.invoiceOnly!==undefined&&typeof input.invoiceOnly!=='boolean'||input.invoiceOnly&&!validInvoiceTimezone(input.invoiceTimezone)
+    ||input.invoiceTimezone!==undefined&&!validInvoiceTimezone(input.invoiceTimezone)
+    ||input.customerInvoiceVisibility!==undefined&&!['finalized','sent'].includes(input.customerInvoiceVisibility))throw Error('Invoice-only billing requires a valid installation timezone and invoice visibility rule.');
   return Object.freeze(structuredClone(input));
 }
 export function exactOrigin(value:string){try{const u=new URL(value);if(u.origin!==value)return false;if(isLoopback(value))return u.protocol==='https:'||u.protocol==='http:';return u.protocol==='https:'&&/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i.test(u.hostname)&&!/(?:\.(?:local|internal|localhost)|^localhost)$/i.test(u.hostname);}catch{return false;}}

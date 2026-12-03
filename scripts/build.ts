@@ -1,7 +1,7 @@
 import process from 'node:process';
 import {build} from 'esbuild';
 import {build as viteBuild} from 'vite';
-import {mkdir, copyFile, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, copyFile, readFile, writeFile, rm} from 'node:fs/promises';
 await mkdir('packages/contracts/dist', {recursive: true});
 for(const name of ['admin','contracts','create-admin']) await copyFile('LICENSE',`packages/${name}/LICENSE`);
 // Keep the root and scheduling entry points on one module identity (including validation errors).
@@ -21,7 +21,7 @@ for(const [source,name] of [['module','email-campaigns'],['website','email-websi
 await build({entryPoints:['packages/admin/src/billing/module.ts'],outfile:'packages/admin/dist/stripe-billing.js',bundle:true,format:'esm',platform:'neutral',target:'es2022'});
 await build({entryPoints:['packages/admin/src/pairing/protocol.ts'],outfile:'packages/admin/dist/pairing.js',bundle:true,format:'esm',platform:'neutral',target:'es2022'});
 await build({entryPoints:['packages/admin/src/signon/service.ts'],outfile:'packages/admin/dist/signon.js',bundle:true,format:'esm',platform:'neutral',target:'es2022'});
-const workerDeclarations = spawnSync(process.execPath, ['node_modules/typescript/bin/tsc', 'packages/admin/src/worker.ts', 'packages/admin/src/pages.ts', 'packages/admin/src/account-mail.ts', 'packages/admin/src/client-portfolio/prototype.ts', 'packages/admin/src/client-portfolio/onboarding.ts', 'packages/admin/src/billing/prototype.ts', 'packages/admin/src/billing/module.ts', 'packages/admin/src/billing/managed.ts', 'packages/admin/src/email-campaigns/module.ts', 'packages/admin/src/email-campaigns/website.ts', 'packages/admin/src/email-campaigns/signup.ts', 'packages/admin/src/pairing/protocol.ts', 'packages/admin/src/signon/service.ts', 'packages/admin/src/search-console/worker.ts', 'packages/admin/bin/admin.ts', '--declaration', '--emitDeclarationOnly', '--outDir', 'packages/admin/dist/types', '--target', 'ES2022', '--moduleResolution', 'bundler', '--module', 'esnext', '--allowImportingTsExtensions', '--types', '@cloudflare/workers-types,node', '--strict', '--skipLibCheck'], {stdio:'inherit'});
+const workerDeclarations = spawnSync(process.execPath, ['node_modules/typescript/bin/tsc', 'packages/admin/src/worker.ts', 'packages/admin/src/pages.ts', 'packages/admin/src/account-mail.ts', 'packages/admin/src/client-portfolio/prototype.ts', 'packages/admin/src/client-portfolio/onboarding.ts', 'packages/admin/src/billing/prototype.ts', 'packages/admin/src/billing/module.ts', 'packages/admin/src/billing/managed.ts', 'packages/admin/src/email-campaigns/module.ts', 'packages/admin/src/email-campaigns/website.ts', 'packages/admin/src/email-campaigns/signup.ts', 'packages/admin/src/pairing/protocol.ts', 'packages/admin/src/signon/service.ts', 'packages/admin/src/search-console/worker.ts', 'packages/admin/bin/admin.ts', 'packages/admin/ui/src/screen-types.ts', '--declaration', '--emitDeclarationOnly', '--outDir', 'packages/admin/dist/types', '--target', 'ES2022', '--moduleResolution', 'bundler', '--module', 'esnext', '--allowImportingTsExtensions', '--types', '@cloudflare/workers-types,node', '--strict', '--skipLibCheck'], {stdio:'inherit'});
 if(workerDeclarations.status !== 0) throw workerDeclarations.error || new Error('Worker and CLI declaration build failed');
 await copyFile('packages/admin/dist/types/admin/src/worker.d.ts','packages/admin/dist/worker.d.ts');
 await mkdir('packages/admin/dist/contracts',{recursive:true});
@@ -67,6 +67,11 @@ await writeFile('packages/admin/dist/accounts.d.ts',(await readFile('packages/ad
 await writeFile('packages/admin/dist/worker.d.ts',(await readFile('packages/admin/dist/worker.d.ts','utf8')).replace('./accounts.ts','./accounts.js'));
 for(const name of ['pages','account-mail']){await copyFile(`packages/admin/dist/types/admin/src/${name}.d.ts`,`packages/admin/dist/${name}.d.ts`);await writeFile(`packages/admin/dist/${name}.d.ts`,(await readFile(`packages/admin/dist/${name}.d.ts`,'utf8')).replaceAll('./worker.ts','./worker.js').replaceAll('./accounts.ts','./accounts.js'));}
 await viteBuild({root: 'packages/admin/ui', base: '/', build: {outDir: '../dist/client', emptyOutDir: true}});
+await rm(new URL('../packages/admin/dist/ui-shell/',import.meta.url),{recursive:true,force:true});
+await build({entryPoints:{index:'packages/admin/ui/src/main.tsx'},outdir:'packages/admin/dist/ui-shell',bundle:true,splitting:true,
+  format:'esm',platform:'browser',target:'es2022',jsx:'automatic',external:['react','react-dom'],chunkNames:'chunks/[name]-[hash]'});
+await writeFile('packages/admin/dist/ui-shell/index.d.ts',(await readFile('packages/admin/dist/types/admin/ui/src/screen-types.d.ts','utf8'))
+  .replace('../../../contracts/src/index.ts','../contracts/index.js'));
 
 // npm executes compiled JavaScript; all maintained entry-point sources are TypeScript.
 for (const name of ['admin', 'setup']) {

@@ -1,10 +1,15 @@
 {
   "name": "@tryvitris/website-admin-harness",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "type": "module",
   "license": "MIT",
   "description": "Cloudflare business admin runtime and agent kit",
   "exports": {
+    "./ui": {
+      "types": "./dist/ui-shell/index.d.ts",
+      "default": "./dist/ui-shell/index.js"
+    },
+    "./ui/styles.css": "./dist/ui-shell/index.css",
     "./prototypes/client-onboarding": {
       "types": "./dist/client-onboarding.d.ts",
       "default": "./dist/client-onboarding.js"
@@ -94,6 +99,7 @@
     "dist/accounts.d.ts",
     "dist/contracts",
     "dist/client",
+    "dist/ui-shell",
     "migrations",
     "agent",
     "bin/*.mjs",

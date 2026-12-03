@@ -15,11 +15,18 @@ export * from './pairing.ts';
 export * from './signon.ts';
 export const contractVersion = 1;
 export const coreSections = ['overview', 'leads', 'analytics', 'settings', 'access', 'activity'] as const;
-export const permissions = ['leads:read', 'leads:write', 'analytics:read', 'search-console:manage', 'chatgpt-business:manage', 'settings:write', 'access:read', 'access:write', 'activity:read', 'tasks:read', 'tasks:write', ...schedulingPermissions, ...clientPortfolioPermissions, ...clientOnboardingPermissions, ...billingPermissions, ...emailCampaignPermissions] as const;
-export type Permission = typeof permissions[number];
+export const customerStaffPermissions = ['customer-companies:read','customer-contacts:manage'] as const;
+export const customerPermissions = ['artwork:upload','invoices:read','invoices:pay'] as const;
+export type CustomerPermission = typeof customerPermissions[number];
+export interface CustomerPrincipal {id:string; email:string}
+export interface CustomerCompany {id:string; name:string; reference:string|null}
+export interface CustomerMembership extends CustomerCompany {grants:CustomerPermission[]}
+export const permissions = ['leads:read', 'leads:write', 'analytics:read', 'search-console:manage', 'chatgpt-business:manage', 'settings:write', 'access:read', 'access:write', 'activity:read', 'tasks:read', 'tasks:write', ...customerStaffPermissions, ...schedulingPermissions, ...clientPortfolioPermissions, ...clientOnboardingPermissions, ...billingPermissions, ...emailCampaignPermissions] as const;
+export type ExtensionPermission = `${string}:${string}:${string}`;
+export type Permission = typeof permissions[number] | ExtensionPermission;
 export type Role = 'owner' | 'administrator' | 'editor' | 'analyst';
 export const roles: Record<Role, readonly Permission[]> = {
-  owner: permissions, administrator: permissions.filter(p => p!=='access:write' && p!=='chatgpt-business:manage' && !(clientPortfolioPermissions as readonly string[]).includes(p) && !(clientOnboardingPermissions as readonly string[]).includes(p) && !(billingPermissions as readonly string[]).includes(p) && !(emailCampaignPermissions as readonly string[]).includes(p)),
+  owner: permissions, administrator: permissions.filter(p => p!=='access:write' && p!=='chatgpt-business:manage' && !(customerStaffPermissions as readonly string[]).includes(p) && !(clientPortfolioPermissions as readonly string[]).includes(p) && !(clientOnboardingPermissions as readonly string[]).includes(p) && !(billingPermissions as readonly string[]).includes(p) && !(emailCampaignPermissions as readonly string[]).includes(p)),
   editor: ['leads:read', 'leads:write', 'activity:read', 'tasks:read', 'tasks:write'],
   analyst: ['analytics:read', 'activity:read'],
 };
@@ -52,12 +59,12 @@ export function isWebsiteTheme(value: unknown): value is WebsiteTheme {
   return isObject(value) && Object.keys(value).length > 0 && Object.entries(value).every(([key,color]) => (websiteColorKeys as readonly string[]).includes(key) && isThemeColor(color));
 }
 export interface ModuleDefinition {
-  ui?: 'stripe-billing' | 'stripe-account' | 'email-campaigns';
+  ui?: 'stripe-billing' | 'stripe-account' | 'email-campaigns' | 'customers';
   id: string; version: number; label: string; permission: Permission;
   description: string;
 }
-export interface User {id: string; email: string; role: Role; webmaster?:{organizationId:string;organizationName:string;permissions:Permission[];revision:number}}
-export function userCan(user:User, permission:Permission) {return user.webmaster ? user.webmaster.permissions.includes(permission) : can(user.role,permission);}
+export interface User {id: string; email: string; role: Role; grants?:Permission[]; webmaster?:{organizationId:string;organizationName:string;permissions:Permission[];revision:number}}
+export function userCan(user:User, permission:Permission) {return user.webmaster ? user.webmaster.permissions.includes(permission) : can(user.role,permission)||!!user.grants?.includes(permission);}
 export interface BootstrapResponse {
   manifest: AdminManifest; user: User | null; passwordLogin: boolean;
   localDemo: boolean; connected: boolean; modules: ModuleDefinition[]; capabilities: string[];
@@ -257,12 +264,12 @@ export function parseManifest(value: unknown): AdminManifest {
     adminOrigin: origin(v.adminOrigin, 'admin origin'), modules, ...(backend?{backend}:{}), ...(v.theme?{theme:v.theme as WebsiteTheme}:{}), ...(reportingPairing?{reportingPairing}:{}), ...(webmasterSignOn?{webmasterSignOn}:{}), ...(chatgptBusiness?{chatgptBusiness}:{}),
   };
 }
-export function validateModules(manifest: AdminManifest, modules: ModuleDefinition[]) {
+export function validateModules(manifest: AdminManifest, modules: ModuleDefinition[], extensionPermissions:readonly ExtensionPermission[] = []) {
   const ids = new Set<string>();
   for (const module of modules) {
     id(module.id, 'module ID');
     if (ids.has(module.id) || (coreSections as readonly string[]).includes(module.id)) throw new Error('Duplicate or reserved module ID');
-    if (!permissions.includes(module.permission)) throw new Error('Unknown module permission');
+    if (!(permissions as readonly string[]).includes(module.permission) && !extensionPermissions.includes(module.permission as ExtensionPermission)) throw new Error('Unknown module permission');
     ids.add(module.id);
   }
   for (const enabled of manifest.modules) if (!ids.has(enabled)) throw new Error(`Module ${enabled} is not installed`);

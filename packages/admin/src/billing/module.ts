@@ -1,13 +1,15 @@
 import type {AdminModule,ModuleContext,ModuleServiceContext} from '../worker.ts';
-import {isObject,isLoopback} from '../../../contracts/src/index.ts';
+import {isObject,isLoopback,userCan,type Permission} from '../../../contracts/src/index.ts';
 import type {StripeBillingConfig,BillingAccountConfig,StripeBillingView} from '../../../contracts/src/stripe-billing.ts';
 import {BillingService} from './service.ts';
+import {invoiceDeadline} from './due-date.ts';
+import {customerInvoiceGrants,customerInvoices,invoiceStaffGrants,linkCompany} from './customer-invoices.ts';
 import {configuration,accountConfiguration,BillingError,fail,id,now,digest,input,strict,mutationKey,bounded,providerUrl,type StripeBillingEnv} from './stripe.ts';
 export {stripeApiVersion} from './stripe.ts';
 export type {StripeBillingConfig,BillingAccountConfig,StripeBillingView} from '../../../contracts/src/stripe-billing.ts';
 export type {StripeBillingEnv} from './stripe.ts';
 
-function errorResponse(error:unknown){if(error instanceof BillingError)return Response.json({error:error.message,code:error.code,uncertain:error.uncertain},{status:error.status});return Response.json({error:'Billing storage is unavailable. Verify the optional billing migration and installation bindings.',code:'billing_unavailable'},{status:503});}
+function errorResponse(error:unknown){if(error instanceof BillingError)return Response.json({error:error.message,code:error.code,uncertain:error.uncertain},{status:error.status});if(isObject(error)&&error.status===403)return Response.json({error:'Your account does not have access to this action.'},{status:403});return Response.json({error:'Billing storage is unavailable. Verify the optional billing migration and installation bindings.',code:'billing_unavailable'},{status:503});}
 const handled=async(fn:()=>Promise<Response>)=>{try{return await fn();}catch(error){return errorResponse(error);}};
 const confirm=(data:Record<string,unknown>)=>{if(data.reviewed!==true)fail(400,'review_required','Review and confirm this billing action first.');};
 const localId=(value:unknown)=>typeof value==='string'&&/^[\w-]{1,100}$/.test(value);
@@ -19,7 +21,10 @@ export function createStripeBilling(inputConfig:StripeBillingConfig):AdminModule
   const service=(context:{env:unknown;manifest:ModuleContext['manifest']})=>new BillingService(context.env as StripeBillingEnv,context.manifest,config);
   const hook=(path:string,run:(s:BillingService,c:ModuleServiceContext)=>Promise<unknown>)=>({path,handle:(context:ModuleServiceContext)=>handled(async()=>Response.json(await run(service(context),context)))});
   return {id:'billing',version:1,label:'Billing',permission:'billing:read',description:'Optional billing through this business’s own Stripe account.',ui:'stripe-billing',disableLocalDemo:true,
+    ...(config.invoiceOnly&&{anyStaffPermission:invoiceStaffGrants,customerPermissions:customerInvoiceGrants,
+      handleCustomer:context=>handled(()=>customerInvoices(service(context),context))}),
     hooks:[hook('/api/modules/billing/hooks/stripe',async(s,c)=>{const receipt=await s.receive(c.request);c.context?.waitUntil(s.tick().catch(()=>{}));return receipt;}),hook('/api/modules/billing/hooks/account',async(s,c)=>{
+      if(config.invoiceOnly)return fail(404,'account_billing_disabled','Paired billing is unavailable in invoice-only mode.');
       await s.limit('account-endpoint',120);
       const grantId=c.request.headers.get('x-billing-grant')||'',token=c.request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_-]{32,200})$/)?.[1];
       const grant=config.grants?.find(g=>g.enabled&&g.id===grantId);
@@ -37,7 +42,12 @@ export function createStripeBilling(inputConfig:StripeBillingConfig):AdminModule
     scheduled:async(env,manifest)=>{try{await new BillingService(env as StripeBillingEnv,manifest,config).tick();}catch{/* Pending work stays durable; status and manual sync expose failures. */}},
     handle:context=>handled(async()=>{
       const s=service(context),path=new URL(context.request.url).pathname.slice('/api/modules/billing'.length),method=context.request.method;
-      if(method==='GET'&&(path===''||path==='/'))return Response.json(await s.view());
+      const can=(grant:Permission)=>userCan(context.user,grant);
+      const full=can('billing:read'),delegated=!full&&config.invoiceOnly&&invoiceStaffGrants.some(can);
+      if(!full&&!delegated)return fail(403,'billing_forbidden','Your account does not have billing access.');
+      const connection=can('billing:connection:manage'),draft=can('billing:invoices:write'),send=can('billing:invoices:send')||can('billing:collect'),customers=can('billing:customers:write');
+      if(method==='GET'&&(path===''||path==='/'))return Response.json({...await s.view(undefined,!!delegated),access:{connection,draft,send,customers}});
+      if(config.invoiceOnly&&(/\/(checkout|portal)$/.test(path)||path.startsWith('/subscriptions/')))return fail(404,'invoice_only','This installation uses invoice-only billing.');
       if(method!=='POST')return Response.json({error:'Not found'},{status:404});
       const data=await input(context.request);await s.limit(`user:${context.user.id}`,60);
       let result:unknown,action='';
@@ -48,21 +58,31 @@ export function createStripeBilling(inputConfig:StripeBillingConfig):AdminModule
         result=await s.createCustomer({name:data.name.trim(),email:data.email.trim().toLowerCase()},mutationKey(data));action='Created Stripe billing customer';
       }else if(path==='/customers/link'){
         context.require('billing:customers:write');strict(data,['stripeCustomerId','reviewed','idempotencyKey']);confirm(data);if(!id(data.stripeCustomerId,'cus'))return fail(400,'invalid_customer','Choose an existing Stripe customer ID.');result=await s.linkCustomer(String(data.stripeCustomerId),mutationKey(data));action='Linked existing Stripe customer';
+      }else if(path==='/companies/link'&&config.invoiceOnly&&context.manifest.modules.includes('customers')){
+        context.require('billing:customers:write');strict(data,['companyId','customerId','reviewed']);confirm(data);
+        if(!localId(data.companyId)||!localId(data.customerId))return fail(400,'invalid_company_link','Choose a company and a billing customer.');
+        result=await linkCompany(s,context,String(data.companyId),String(data.customerId));action='Linked company billing records';
       }else if(path==='/drafts'){
-        context.require('billing:invoices:write');strict(data,['id','customerId','description','lines','dueDays','revision','idempotencyKey']);
-        if(!localId(data.customerId)||data.id!==undefined&&!localId(data.id)||typeof data.description!=='string'||!data.description.trim()||data.description.length>200||!int(data.revision,0,1000000)||!int(data.dueDays,1,90)||!Array.isArray(data.lines)||!data.lines.length||data.lines.length>20)return fail(400,'invalid_invoice','Add a valid customer, invoice description, due period and invoice lines.');
+        context.require('billing:invoices:write');strict(data,['id','customerId','description','lines','dueDays','dueDate','revision','idempotencyKey']);
+        const dueAt=config.invoiceTimezone?invoiceDeadline(data.dueDate,config.invoiceTimezone):null;
+        const dueValid=data.dueDate!==undefined?dueAt!==null&&dueAt>now()&&data.dueDays===undefined
+          :!config.invoiceOnly&&int(data.dueDays,1,90);
+        if(!localId(data.customerId)||data.id!==undefined&&!localId(data.id)||typeof data.description!=='string'||!data.description.trim()||data.description.length>200||!int(data.revision,0,1000000)||!dueValid||!Array.isArray(data.lines)||!data.lines.length||data.lines.length>20)return fail(400,'invalid_invoice','Add a valid customer, invoice description, due date or period, and invoice lines.');
         const lines=data.lines.map((line:unknown)=>{if(!isObject(line))return fail(400,'invalid_invoice_line','Invalid invoice line.');strict(line,['description','quantity','unitAmount']);if(typeof line.description!=='string'||!line.description.trim()||line.description.length>200||!int(line.quantity,1,1000)||!int(line.unitAmount,1,100000000))return fail(400,'invalid_invoice_line','Invoice lines require a description, whole quantity and positive amount.');return {description:line.description.trim(),quantity:Number(line.quantity),unitAmount:Number(line.unitAmount)};});
         if(lines.reduce((n,l)=>n+l.quantity*l.unitAmount,0)>99999999)return fail(400,'invoice_too_large','The invoice exceeds this integration’s supported amount.');
-        result=await s.saveDraft({id:data.id as string|undefined,customerId:String(data.customerId),description:data.description.trim(),lines,dueDays:Number(data.dueDays),revision:Number(data.revision)},mutationKey(data));action='Saved billing invoice draft';
+        const terms=dueAt===null?{dueDays:Number(data.dueDays)}:{dueAt,dueDate:String(data.dueDate)};
+        result=await s.saveDraft({id:data.id as string|undefined,customerId:String(data.customerId),description:data.description.trim(),lines,...terms,revision:Number(data.revision)},mutationKey(data));action='Saved billing invoice draft';
       }else if(/^\/drafts\/[\w-]+\/issue$/.test(path)){
         context.require('billing:invoices:write');strict(data,['revision','reviewed','idempotencyKey']);confirm(data);if(!int(data.revision,0,1000000))return fail(400,'invalid_revision','Review the current draft.');result=await s.issue(path.split('/')[2],Number(data.revision),mutationKey(data));action='Finalized Stripe invoice';
       }else if(/^\/invoices\/in_[A-Za-z0-9]+\/send$/.test(path)){
-        context.require('billing:collect');strict(data,['reviewed','idempotencyKey']);confirm(data);result=await s.sendInvoice(path.split('/')[2],mutationKey(data));action='Sent Stripe invoice';
+        if(!(can('billing:collect')||config.invoiceOnly&&can('billing:invoices:send')))return fail(403,'invoice_send_forbidden','You cannot send invoices.');
+        strict(data,['reviewed','idempotencyKey']);confirm(data);result=await s.sendInvoice(path.split('/')[2],mutationKey(data));action='Sent Stripe invoice';
       }else if(/^\/customers\/[\w-]+\/checkout$/.test(path)){
         context.require('billing:subscriptions:write');strict(data,['priceId','reviewed','idempotencyKey']);confirm(data);if(typeof data.priceId!=='string'||!config.prices.includes(data.priceId))return fail(400,'price_not_approved','Choose an approved price.');result=await s.checkout(path.split('/')[2],data.priceId,mutationKey(data));action='Created hosted Stripe checkout';
       }else if(/^\/customers\/[\w-]+\/portal$/.test(path)){
         context.require('billing:subscriptions:write');strict(data,[]);result=await s.portal(path.split('/')[2],context.manifest.adminOrigin);action='Opened customer billing management';
       }else if(/^\/invoices\/in_[A-Za-z0-9]+\/link$/.test(path)){
+        if(!full)return fail(403,'invoice_links_forbidden','Your delegated invoice access does not include provider links.');
         strict(data,['kind']);if(!['pay','pdf'].includes(String(data.kind)))return fail(400,'invalid_document','Choose a payment page or invoice document.');result=await s.invoiceLink(path.split('/')[2],data.kind as 'pay'|'pdf');
       }else if(/^\/subscriptions\/sub_[A-Za-z0-9]+\/cancellation$/.test(path)){
         context.require('billing:subscriptions:write');strict(data,['cancel','reviewed','idempotencyKey']);confirm(data);if(typeof data.cancel!=='boolean')return fail(400,'invalid_cancellation','Choose a cancellation state.');result=await s.cancelSubscription(path.split('/')[2],data.cancel,mutationKey(data));action='Updated subscription cancellation';

@@ -6,15 +6,21 @@ export interface AccountEnv {DB:D1Database;MODE?:string;PASSWORD_LOGIN?:string;P
 export class AccountError extends Error {constructor(public status:number,message:string){super(message);}}
 type Purpose=AccountAction['purpose'];
 type Action={digest:string;installation_id:string;admin_origin:string;purpose:Purpose;user_id:string;email:string;role:User['role'];issued_by:string|null;expected_revision:number;expires_at:number;consumed_at:number|null;revoked_at:number|null};
-const now=()=>Math.floor(Date.now()/1000);
-const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
+export const now=()=>Math.floor(Date.now()/1000);
+export const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
 const bytes=(hex:string)=>Uint8Array.from(hex.match(/../g)||[],x=>parseInt(x,16));
 const hex=(value:ArrayBuffer|Uint8Array)=>Array.from(value instanceof Uint8Array?value:new Uint8Array(value),n=>n.toString(16).padStart(2,'0')).join('');
-const hash=async(value:string)=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)));
-const email=(value:unknown)=>typeof value==='string'&&value.length<=254&&/^[^\s@<>\r\n]+@[^\s@<>\r\n]+\.[^\s@<>\r\n]+$/.test(value);
+export const hash=async(value:string)=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)));
+export const email=(value:unknown)=>typeof value==='string'&&value.length<=254&&/^[^\s@<>\r\n]+@[^\s@<>\r\n]+\.[^\s@<>\r\n]+$/.test(value);
 const neutral={ok:true,message:'If this email is eligible, an email will arrive shortly. Use the most recent link.'};
 const json=(value:unknown,status=200)=>Response.json(value,{status});
-async function body(request:Request){if(!request.headers.get('content-type')?.startsWith('application/json'))throw new AccountError(415,'JSON is required');const reader=request.body?.getReader();let total=0;const chunks:Uint8Array[]=[];if(!reader)throw new AccountError(400,'Request body is required');for(;;){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>8192){await reader.cancel();throw new AccountError(413,'Request too large');}chunks.push(value);}const all=new Uint8Array(total);let offset=0;for(const chunk of chunks){all.set(chunk,offset);offset+=chunk.length;}try{const data:unknown=JSON.parse(new TextDecoder().decode(all));if(!data||typeof data!=='object'||Array.isArray(data))throw Error();return data as Record<string,unknown>;}catch{throw new AccountError(400,'Invalid request');}}
+export async function body(request:Request){if(!request.headers.get('content-type')?.startsWith('application/json'))throw new AccountError(415,'JSON is required');const reader=request.body?.getReader();let total=0;const chunks:Uint8Array[]=[];if(!reader)throw new AccountError(400,'Request body is required');for(;;){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>8192){await reader.cancel();throw new AccountError(413,'Request too large');}chunks.push(value);}const all=new Uint8Array(total);let offset=0;for(const chunk of chunks){all.set(chunk,offset);offset+=chunk.length;}try{const data:unknown=JSON.parse(new TextDecoder().decode(all));if(!data||typeof data!=='object'||Array.isArray(data))throw Error();return data as Record<string,unknown>;}catch{throw new AccountError(400,'Invalid request');}}
+
+export async function limitAccount(db:D1Database,scope:string[],namespace:string,request:Request,purpose:string,target:string){
+  for(const [kind,id,max]of [['email',target,5],['source',request.headers.get('cf-connecting-ip')||'local',20]] as const){const key=await hash(`${scope.join('|')}|${namespace}|${purpose}|${kind}|${id}|${Math.floor(now()/600)}`);const row=await db.prepare('INSERT INTO auth_limits(key,attempts,expires_at) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=attempts+1 RETURNING attempts').bind(key,now()+1200).first<{attempts:number}>();if(!row||row.attempts>max)throw new AccountError(429,'Too many requests. Try again later.');}
+ }
+export async function cipherAccountMail(env:AccountEnv,scope:string[],id:string,value:AuthEmailMessage){const key=await crypto.subtle.importKey('raw',bytes(env.AUTH_EMAIL_ENCRYPTION_KEY!),{name:'AES-GCM'},false,['encrypt']);const iv=crypto.getRandomValues(new Uint8Array(12));const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(scope.join('|')+'|auth-mail|'+id)},key,new TextEncoder().encode(JSON.stringify(value)));return hex(iv)+'.'+hex(encrypted);}
+export async function decipherAccountMail(env:AccountEnv,scope:string[],id:string,cipher:string):Promise<AuthEmailMessage>{const [iv,data]=cipher.split('.');if(!iv||!data)throw Error('Invalid queued message');const key=await crypto.subtle.importKey('raw',bytes(env.AUTH_EMAIL_ENCRYPTION_KEY!),{name:'AES-GCM'},false,['decrypt']);return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(iv),additionalData:new TextEncoder().encode(scope.join('|')+'|auth-mail|'+id)},key,bytes(data)))) as AuthEmailMessage;}
 
 export class AccountService {
  constructor(private env:AccountEnv,private manifest:AdminManifest){}
@@ -31,11 +37,9 @@ export class AccountService {
   const setup=await this.env.DB.prepare('SELECT 1 AS available FROM auth_owner_setup WHERE installation_id=? AND admin_origin=? AND claimed_at IS NULL AND NOT EXISTS(SELECT 1 FROM users)').bind(...this.scope).first();
   return {enabled:true,emailReady:this.ready,setupAvailable:!!setup,emailVerified:!!profile?.email_verified_at,canInvite:!!user&&user.role==='owner'&&!!profile?.email_verified_at&&this.ready};
  }
- private async limit(request:Request,purpose:string,target:string){
-  for(const [kind,id,max]of [['email',target,5],['source',request.headers.get('cf-connecting-ip')||'local',20]] as const){const key=await hash(`${this.scope.join('|')}|accounts|${purpose}|${kind}|${id}|${Math.floor(now()/600)}`);const row=await this.env.DB.prepare('INSERT INTO auth_limits(key,attempts,expires_at) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=attempts+1 RETURNING attempts').bind(key,now()+1200).first<{attempts:number}>();if(!row||row.attempts>max)throw new AccountError(429,'Too many requests. Try again later.');}
- }
- private async cipher(id:string,value:AuthEmailMessage){const key=await crypto.subtle.importKey('raw',bytes(this.env.AUTH_EMAIL_ENCRYPTION_KEY!),{name:'AES-GCM'},false,['encrypt']);const iv=crypto.getRandomValues(new Uint8Array(12));const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(this.scope.join('|')+'|auth-mail|'+id)},key,new TextEncoder().encode(JSON.stringify(value)));return hex(iv)+'.'+hex(encrypted);}
- private async decipher(id:string,cipher:string):Promise<AuthEmailMessage>{const [iv,data]=cipher.split('.');if(!iv||!data)throw Error('Invalid queued message');const key=await crypto.subtle.importKey('raw',bytes(this.env.AUTH_EMAIL_ENCRYPTION_KEY!),{name:'AES-GCM'},false,['decrypt']);return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(iv),additionalData:new TextEncoder().encode(this.scope.join('|')+'|auth-mail|'+id)},key,bytes(data)))) as AuthEmailMessage;}
+ private limit(request:Request,purpose:string,target:string){return limitAccount(this.env.DB,this.scope,'accounts',request,purpose,target);}
+ private cipher(id:string,value:AuthEmailMessage){return cipherAccountMail(this.env,this.scope,id,value);}
+ private decipher(id:string,cipher:string){return decipherAccountMail(this.env,this.scope,id,cipher);}
  private async issue(purpose:Purpose,to:string,userId:string,role:User['role'],revision:number,issuedBy:string|null,eligible:boolean){
   const raw=random(),digest=await hash(raw),id=crypto.randomUUID(),seconds=purpose==='owner'||purpose==='invite'?86400:1800;
   const title={owner:'Set up your owner account',invite:'You are invited',verify:'Verify your email address',reset:'Reset your password'}[purpose];

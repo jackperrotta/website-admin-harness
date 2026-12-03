@@ -17,6 +17,11 @@ import './search-console.css';
 import {applyWebsiteTheme} from './theme';
 import {SchedulingOverview} from './scheduling/overview';
 import {OnboardingDraftProvider} from './client-portfolio/onboarding-draft';
+import {CustomerPortal,CustomerManagement,StaffGrants} from './customers.tsx';
+import {CustomScreen,registerScreens} from './custom-screens.tsx';
+import type {AdminShellOptions} from './screen-types.ts';
+export type {AdminShellOptions,AdminScreen,AdminScreenProps} from './screen-types.ts';
+export {CompanyContacts} from './customers.tsx';
 const EmailCampaignWorkspace = React.lazy(() => import('./email-campaigns/workspace.tsx'));
 const EmailCampaignOverview = React.lazy(() => import('./email-campaigns/workspace.tsx').then(m=>({default:m.EmailCampaignOverview})));
 const SchedulingWorkspace = React.lazy(() => import('./scheduling/workspace.tsx'));
@@ -62,7 +67,7 @@ function Icon({name}:{name:string}) {
   };
   return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] || paths['work-queue']}</svg>;
 }
-function App() {
+function App({screens}:{screens:ReturnType<typeof registerScreens>}) {
   const [boot,setBoot] = useState<BootstrapResponse|null>(null); const [error,setError] = useState('');
   const [security,setSecurity]=useState(false);
   const [prospectToken] = useState(() => {if(location.pathname === '/prospect/activate') {const t = new URLSearchParams(location.hash.slice(1)).get('token'); history.replaceState(null,'',location.pathname+location.search); return t;} return null;});
@@ -74,8 +79,14 @@ function App() {
   const [authLink,setAuthLink] = useState(() => location.pathname === '/auth' ? readAuthLink() : {token:null,next:'overview'});
   const refresh = () => api<BootstrapResponse>('bootstrap').then(setBoot).catch((e: unknown)=>setError(errorMessage(e)));
   useEffect(()=>{refresh(); const listener=(event:Event)=>{setModuleQuery(location.hash.split('?')[1] || '');if(location.pathname === '/auth' && new URLSearchParams(location.hash.slice(1)).has('token'))setAuthLink(readAuthLink());else if(location.pathname.startsWith('/account/')){if(event.type==='hashchange'&&!location.hash)return;const token=readAccountToken();setAccountLink(previous=>({token,version:previous.version+1}));}else if(event.type==='hashchange'||event.type==='popstate')setPage(location.hash.slice(1).split('?')[0]||'overview');}; addEventListener('hashchange',listener);addEventListener('popstate',listener); return ()=>{removeEventListener('hashchange',listener);removeEventListener('popstate',listener);};},[]);
-  useEffect(()=>{if(['webmaster-sso','webmaster-sso-authorize'].includes(page))document.title='Opening client admin · Vitris';else if(boot)document.title=`${labels[page]||'Admin'} · ${boot.manifest.business.name}`;},[boot,page,moduleQuery]);
+  useEffect(()=>{if(['webmaster-sso','webmaster-sso-authorize'].includes(page))document.title='Opening client admin · Vitris';else if(boot)document.title=`${labels[page]||boot.modules.find(module=>module.id===page)?.label||'Admin'} · ${boot.manifest.business.name}`;},[boot,page,moduleQuery]);
   useEffect(()=>{if(boot)applyWebsiteTheme(document.documentElement,boot.theme||boot.manifest.theme);},[boot]);
+  useEffect(()=>{
+    if(!screens.size||!boot?.user)return;
+    const check=()=>{if(document.visibilityState==='visible')void refresh();};
+    const timer=setInterval(check,15000);addEventListener('focus',check);
+    return ()=>{clearInterval(timer);removeEventListener('focus',check);};
+  },[screens,boot?.user?.id]);
   useEffect(()=>{if(boot?.manifest.webmasterSignOn?.mode!=='client'||!boot.user)return;let disposed=false;const check=()=>{if(document.visibilityState==='hidden')return;void api<BootstrapResponse>('bootstrap').then(value=>{if(!disposed)setBoot(value);}).catch(()=>{if(!disposed)setBoot(previous=>previous?{...previous,user:null}:previous);});};const timer=setInterval(check,5000);addEventListener('focus',check);document.addEventListener('visibilitychange',check);return()=>{disposed=true;clearInterval(timer);removeEventListener('focus',check);document.removeEventListener('visibilitychange',check);};},[boot?.user?.id,boot?.manifest.webmasterSignOn?.mode]);
   const completeSignOn=async()=>{const value=await api<BootstrapResponse>('bootstrap');if(!value.user)throw Error('Your sign-in could not be confirmed. Open the client admin from Vitris again.');history.replaceState(null,'','/#overview');setBoot(value);setModuleQuery('');setPage('overview');};
   if (!boot) return ['webmaster-sso','webmaster-sso-authorize'].includes(page)?<SignOnProgress>{error||undefined}</SignOnProgress>:<main className="loading"><h1>Website admin</h1><p role="status">{error || 'Connecting to your installation…'}</p></main>;
@@ -101,7 +112,7 @@ function App() {
       <main id="main" className="content">
         {boot.localDemo && <div className="demo-notice"><span>LOCAL PREVIEW</span> {boot.connected?'Connected to an isolated local website backend. Records come from that backend, not the dashboard demo.':'Explore with synthetic data. Module settings show the status of connected services.'}</div>}
         {error && <div className="alert" role="alert">{error}</div>}
-        {current==='webmaster-pairing'?<PairingApproval requestId={new URLSearchParams(moduleQuery).get('request')||''}/>:current==='email-campaigns'?<React.Suspense fallback={<p role="status">Loading email campaigns…</p>}><EmailCampaignWorkspace/></React.Suspense>:current==='scheduling'?<React.Suspense fallback={<p role="status">Loading scheduling…</p>}><SchedulingWorkspace/></React.Suspense>:current==='client-portfolio'?<React.Suspense fallback={<p role="status">Loading clients…</p>}><ClientPortfolio/></React.Suspense>:current==='client-onboarding'?<React.Suspense fallback={<p role="status">Loading onboarding…</p>}><ClientOnboarding/></React.Suspense>:current==='billing'||current==='account-billing'?<React.Suspense fallback={<p role="status">Loading billing…</p>}>{boot.modules.find(m=>m.id===current)?.ui?.startsWith('stripe-')?<StripeBillingWorkspace key={current} account={current==='account-billing'}/>:<BillingWorkspace key={current} audience={current==='billing'?'seller':'customer'}/>}</React.Suspense>:<Page key={current} page={current} boot={boot}/>}
+        {screens.has(current)&&boot.modules.some(module=>module.id===current)?<CustomScreen screens={screens} boot={boot} id={current} query={moduleQuery}/>:current==='customers'?<CustomerManagement user={boot.user} companyId={new URLSearchParams(moduleQuery).get('company')}/>:current==='webmaster-pairing'?<PairingApproval requestId={new URLSearchParams(moduleQuery).get('request')||''}/>:current==='email-campaigns'?<React.Suspense fallback={<p role="status">Loading email campaigns…</p>}><EmailCampaignWorkspace/></React.Suspense>:current==='scheduling'?<React.Suspense fallback={<p role="status">Loading scheduling…</p>}><SchedulingWorkspace/></React.Suspense>:current==='client-portfolio'?<React.Suspense fallback={<p role="status">Loading clients…</p>}><ClientPortfolio/></React.Suspense>:current==='client-onboarding'?<React.Suspense fallback={<p role="status">Loading onboarding…</p>}><ClientOnboarding/></React.Suspense>:current==='billing'||current==='account-billing'?<React.Suspense fallback={<p role="status">Loading billing…</p>}>{boot.modules.find(m=>m.id===current)?.ui?.startsWith('stripe-')?<StripeBillingWorkspace key={current} account={current==='account-billing'} canConfigure={userCan(boot.user,'billing:connection:manage')} companyAccounts={boot.manifest.modules.includes('customers')}/>:<BillingWorkspace key={current} audience={current==='billing'?'seller':'customer'}/>}</React.Suspense>:<Page key={current} page={current} boot={boot}/>}
         <footer className="main-footer"><span>{boot.manifest.business.name} <span className="muted">/ Your website workspace</span></span><span>Powered by Vitris Admin · alpha</span></footer>
       </main>
     </div>
@@ -161,6 +172,7 @@ function Page({page,boot}:{page:string;boot:BootstrapResponse}) {
     {page==='settings'&&boot.webmasterEnabled&&<WebmasterPanel billingAvailable={boot.modules.some(m=>m.id==='account-billing')}/>}
     {data?.kind==='settings'&&boot.user?.role==='owner'&&!boot.user.webmaster&&boot.manifest.webmasterSignOn?.mode==='client'&&<SignOnGrants/>}
     {data?.kind==='access'&&boot.accountAuth?.enabled&&<TeamAccess value={data.value} reload={async()=>setData({kind:"access",value:await api<AccessResponse>("access")})}/>}
+    {data?.kind==='access'&&boot.user?.role==='owner'&&!boot.user.webmaster&&<StaffGrants/>}
     {data?.kind==='access'&&!boot.accountAuth?.enabled&&<><section className="panel table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Access</th></tr></thead><tbody>{data.value.rows.map((row)=><tr key={row.id}><td>{row.email}</td><td><span className="badge">{row.role}</span></td><td>{row.active?'Active':'Revoked'}</td></tr>)}</tbody></table></section><p className="helper">This alpha lists provisioned accounts. Owner bootstrap is performed by the installation CLI. Invitation and transfer controls are planned.</p></>}
     {data?.kind==='activity'&&<section className="panel">{data.value.rows.length?data.value.rows.map((row)=><article className="activity-row" key={row.id}><span className="activity-marker"/><div><strong>{row.action}</strong><p>{row.actor}{row.organization_name&&<> · {row.organization_name}</>}</p></div><time>{row.created_at} UTC</time></article>):<Empty title="Your activity starts here." text="Changes to leads, settings, and work queue tasks will appear here."/>}</section>}
     {data?.kind==='work-queue'&&<section className="panel form-panel"><div className="panel-heading"><div><h2>Follow-up work</h2><p>Installed module · work-queue v1</p></div><span className="small-tag">BUSINESS TOOL</span></div>{boot.user&&userCan(boot.user,'tasks:write')&&<form className="task-form" onSubmit={async e=>{e.preventDefault();const form=e.currentTarget;const title=new FormData(form).get('title');if(await mutate('modules/work-queue',{title}))form.reset();}}><label className="sr-only" htmlFor="task">New task</label><input id="task" name="title" required maxLength={180} placeholder="What needs to happen next?"/><button className="primary" disabled={busy}>Add task</button></form>}{data.value.rows.length?data.value.rows.map((row)=><label className={`task-row ${row.done?'done':''}`} key={row.id}><input type="checkbox" checked={!!row.done} disabled={busy||!boot.user||!userCan(boot.user,'tasks:write')} onChange={e=>mutate('modules/work-queue/status',{id:row.id,done:e.target.checked})}/><span>{row.title}</span><small>{row.done?'Complete':'To do'}</small></label>):<Empty title="A clear queue." text="Add your first follow-up task above."/>}</section>}
@@ -182,4 +194,7 @@ function LeadTable({rows,onSelect}:{rows:LeadRow[];onSelect:(r:LeadRow)=>void}) 
   return rows.length?<div className="table-wrap"><table><thead><tr><th>Contact</th><th>Enquiry</th><th>Status</th><th>Received</th></tr></thead><tbody>{rows.map(row=><tr key={row.id}><td><button className="contact-button" onClick={()=>onSelect(row)}>{row.name}</button><small>{row.email}</small></td><td><span className="message-preview">{row.message}</span><small>{row.source}</small></td><td><span className={`badge ${row.status}`}>{row.status}</span></td><td className="date-cell">{row.created_at.slice(0,10)}</td></tr>)}</tbody></table></div>:<Empty title="No enquiries to show." text="New website enquiries will appear here when forms are connected."/>;
 }
 function Empty({title,text}:{title:string;text:string}) {return <div className="empty"><h3>{title}</h3><p>{text}</p></div>;}
-createRoot(document.getElementById('root')!).render(<App/>);
+export function mountAdmin(root:Element,options:AdminShellOptions={}):void {
+  const screens=registerScreens(options);
+  createRoot(root).render(location.pathname==='/customer'||location.pathname.startsWith('/customer/')?<CustomerPortal/>:<App screens={screens}/>);
+}

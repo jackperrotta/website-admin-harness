@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "version": "1.11.0",
+  "packages": {
+    "runtime": {
+      "title": "Customer accounts, company invoices and custom admin screens",
+      "notesScope": "package",
+      "notes": [
+        "Adds an opt-in customer portal with dedicated sessions, invitations, password recovery, company membership, scoped contact administration, and private artwork uploads.",
+        "Adds an invoice-only Stripe mode with calendar deadlines, company access, narrow staff grants for draft, issue and send, and hosted payment reconciliation.",
+        "Adds a packaged React shell and local UI build command for trusted, permission-aware module screens."
+      ]
+    },
+    "contracts": {
+      "title": "Company access, custom module permissions and invoice terms",
+      "notesScope": "package",
+      "notes": [
+        "Defines customer principals, companies, memberships, company permissions and installation-local staff permissions.",
+        "Adds optional invoice-only and calendar due-date fields to the Stripe configuration and read contracts."
+      ]
+    },
+    "initializer": {
+      "title": "Initialize with the customer account runtime",
+      "notesScope": "package",
+      "notes": [
+        "Version/dependency-only update pinning runtime 1.11.0. New installations receive the additive customer schema and the stock admin bundle. Customer accounts and billing require explicit installation configuration."
+      ]
+    }
+  }
+}

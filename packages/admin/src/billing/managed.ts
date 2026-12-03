@@ -3,8 +3,10 @@ import type {AdminModule, ModuleContext} from '../worker.ts';
 import {readSettings, saveSettings, billingProfiles, SettingsError, type BillingSettingsEnv, type BillingProfile, type BillingMode, type StoredBilling, type Manifest} from './settings-store.ts';
 import {BillingError, now, mutationKey, strict} from './stripe.ts';
 import {BillingService} from './service.ts';
-import {defaultPolicies, validatePolicies, readiness, policyFingerprint, portalFields, portalMatches, profileEnv, profileConfig, billingScope, requiredBillingEvents} from './setup.ts';
-import {isObject} from '../../../contracts/src/index.ts';
+import {defaultPolicies, validatePolicies, readiness, policyFingerprint, portalFields, portalMatches, profileEnv, profileConfig, billingScope, invoiceBillingEvents, requiredBillingEvents} from './setup.ts';
+import {isObject,userCan} from '../../../contracts/src/index.ts';
+import {validInvoiceTimezone} from './due-date.ts';
+import {customerInvoiceGrants,invoiceStaffGrants} from './customer-invoices.ts';
 // Server-only helpers for installation-owned grant provisioning and encrypted backups.
 export {readSettings, saveSettings, encryptSettings, billingProfiles, SettingsError} from './settings-store.ts';
 export type {BillingSettingsEnv, BillingProfile, StoredBilling, Manifest, BillingMode} from './settings-store.ts';
@@ -21,8 +23,7 @@ export async function configuredBilling(env: Env, manifest: Manifest) {
 }
 const profileBilling = (env: Env, value: BillingProfile) => ({module: createStripeBilling(profileConfig(value)), env: profileEnv(env, value) as Env});
 function owner(context: ModuleContext) {
-  context.require('billing:connection:manage');
-  if (context.user.role !== 'owner') throw new SettingsError(403, 'Only this business’s owner can configure Stripe.');
+  if (context.user.role !== 'owner'||!userCan(context.user,'billing:connection:manage')) throw new SettingsError(403, 'Only this business’s owner can configure Stripe.');
 }
 async function status(env: Env, manifest: Manifest, selected?: BillingMode) {
   const saved = await readSettings(env, manifest);
@@ -30,6 +31,7 @@ async function status(env: Env, manifest: Manifest, selected?: BillingMode) {
   return {configured: !!profile, revision: saved?.row.revision || 0, accountId: profile?.config.accountId || null,
     mode, activeMode: saved?.value.config.mode || null, availableModes: Object.keys(profiles), currency: profile?.config.currency || null, prices: profile?.config.prices || [],
     portalConfigurationId: profile?.config.portalConfigurationId || '', webhookConfigured: !!profile?.webhookSecret,
+    invoiceOnly:!!profile?.config.invoiceOnly, invoiceTimezone:profile?.config.invoiceTimezone||'', customerInvoiceVisibility:profile?.config.customerInvoiceVisibility||'finalized',
     verifiedAt: profile?.verifiedAt || null, managed: true, policies: profile?.policies || defaultPolicies, policiesApplied: !!profile?.appliedPolicy && profile.appliedPolicy === await policyFingerprint(profile), activated: !!profile?.activation, liveWritesAllowed: !!profile?.activation && env.BILLING_LIVE_WRITES === '1'};
 }
 async function payload(request: Pick<Request, 'headers' | 'body'>, limit = 24000) {
@@ -45,7 +47,7 @@ async function payload(request: Pick<Request, 'headers' | 'body'>, limit = 24000
 async function body(request: Request) {return (await payload(request)).input;}
 async function save(context: ModuleContext) {
   const env = context.env as Env, input = await body(context.request);
-  const allowed = ['mode', 'secretKey', 'webhookSecret', 'currency', 'prices', 'portalConfigurationId', 'revision'];
+  const allowed = ['mode', 'secretKey', 'webhookSecret', 'currency', 'prices', 'portalConfigurationId', 'revision','invoiceOnly','invoiceTimezone','customerInvoiceVisibility'];
   if (Object.keys(input).some(key => !allowed.includes(key))) throw new SettingsError(400, 'The settings contain unsupported fields.');
   if (!Number.isSafeInteger(input.revision) || Number(input.revision) < 0) throw new SettingsError(400, 'Reload billing settings before saving.');
   const previous = await readSettings(env, context.manifest);
@@ -53,6 +55,11 @@ async function save(context: ModuleContext) {
   const mode = input.mode ?? previous?.value.config.mode ?? 'test';
   if (mode !== 'test' && mode !== 'live') throw new SettingsError(400, 'Choose Test or Live mode.');
   const profiles = previous ? billingProfiles(previous.value) : {}, profile = profiles[mode];
+  const invoiceOnly=input.invoiceOnly??profile?.config.invoiceOnly??false;
+  const invoiceTimezone=input.invoiceTimezone??profile?.config.invoiceTimezone;
+  const customerInvoiceVisibility=input.customerInvoiceVisibility??profile?.config.customerInvoiceVisibility??'finalized';
+  if(typeof invoiceOnly!=='boolean'||invoiceOnly&&!validInvoiceTimezone(invoiceTimezone)
+    ||customerInvoiceVisibility!=='sent'&&customerInvoiceVisibility!=='finalized')throw new SettingsError(400,'Choose an installation timezone and invoice publication rule.');
   const secretKey = input.secretKey === '' ? profile?.secretKey : input.secretKey;
   const webhookSecret = input.webhookSecret === '' ? profile?.webhookSecret || '' : input.webhookSecret;
   if (typeof secretKey !== 'string' || !new RegExp(`^(sk|rk)_${mode}_[A-Za-z0-9_]{16,250}$`).test(secretKey)) throw new SettingsError(400, `Enter an sk_${mode}_ or rk_${mode}_ key matching the selected ${mode === 'live' ? 'Live' : 'Test'} mode.`);
@@ -72,22 +79,23 @@ async function save(context: ModuleContext) {
   if (typeof account.id !== 'string' || !/^acct_[A-Za-z0-9_]{1,120}$/.test(account.id) || balance.livemode !== (mode === 'live')) throw new SettingsError(400, 'Stripe did not confirm the selected account mode. Your existing settings have been preserved.');
   if (profile && profile.config.accountId !== account.id) throw new SettingsError(409, 'This key belongs to a different Stripe account for this mode. Keep the existing account or arrange an account migration.');
   if (profile && profile.config.currency !== input.currency) throw new SettingsError(409, 'Changing the billing currency requires a separate review of existing customers and prices.');
-  for (const priceId of prices) {
+  for (const priceId of invoiceOnly?[]:prices) {
     const price = await request('/prices/' + priceId);
     const recurring = price.recurring as {interval?: string} | null;
     if (price.id !== priceId || price.active !== true || price.livemode !== (mode === 'live') || price.currency !== input.currency || !Number.isSafeInteger(price.unit_amount) || Number(price.unit_amount) < 0 || recurring && !['month', 'year'].includes(recurring.interval || '')) throw new SettingsError(400, 'An approved price is unavailable or does not match this account’s selected mode, currency, or supported billing interval.');
   }
-  if (input.portalConfigurationId) {
+  if (input.portalConfigurationId&&!invoiceOnly) {
     const portal = await request('/billing_portal/configurations/' + input.portalConfigurationId);
     if (portal.id !== input.portalConfigurationId || portal.active === false || portal.livemode !== (mode === 'live')) throw new SettingsError(400, 'The customer portal configuration is unavailable in this Stripe account or mode.');
   }
   const value: StoredBilling = {...profile, activation: undefined, config: {accountId: account.id, mode, currency: input.currency, prices, allowLiveWrites: false,
+    ...(invoiceOnly&&{invoiceOnly,invoiceTimezone:String(invoiceTimezone),customerInvoiceVisibility}),
     ...(input.portalConfigurationId ? {portalConfigurationId: input.portalConfigurationId} : {}), ...(profile?.config.grants ? {grants: profile.config.grants} : {})},
     secretKey, webhookSecret, verifiedAt: Math.floor(Date.now() / 1000)};
   value.profiles = {...profiles, [mode]: {...value}};
   createStripeBilling(value.config);
   await saveSettings(value, Number(input.revision), context.user.id, env, context.manifest);
-  if(profile?.webhookSecret!==webhookSecret)await env.DB.prepare('UPDATE billing_setup_health SET webhook_at=0 WHERE scope=?').bind(billingScope(context.manifest,value)).run();
+  if(profile?.webhookSecret!==webhookSecret||!!profile?.config.invoiceOnly!==invoiceOnly)await env.DB.prepare('UPDATE billing_setup_health SET webhook_at=0 WHERE scope=?').bind(billingScope(context.manifest,value)).run();
   const scope = JSON.stringify([context.manifest.installationId, context.manifest.site.id, account.id, mode]);
   await env.DB.prepare('INSERT INTO billing_connections(scope,verified_at) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET verified_at=excluded.verified_at').bind(scope, value.verifiedAt).run();
   await context.audit(`Updated Stripe ${mode} account settings`);
@@ -100,6 +108,7 @@ async function setupAction(context: ModuleContext, path: string) {
   const mode=data.mode;
   if(mode!=='test'&&mode!=='live')throw new SettingsError(400,'Choose Test or Live mode.');
   const profile=billingProfiles(saved.value)[mode];if(!profile)throw new SettingsError(409,'Connect this mode first.');
+  if(profile.config.invoiceOnly&&['/settings/portal','/settings/plan'].includes(path))throw new SettingsError(404,'This installation uses invoice-only billing.');
   const next=structuredClone(profile);
   const service=new BillingService(profileEnv(env,profile),context.manifest,profile.config);
   await service.limit('setup:'+context.user.id,20);
@@ -112,7 +121,7 @@ async function setupAction(context: ModuleContext, path: string) {
     if(matches.length!==1||hooks.has_more!==false)throw new SettingsError(409,'Create or select a single webhook for this exact admin origin in Stripe before preparing it.');
     const hook=matches[0] as Record<string,unknown>;
     if(hook.api_version!==stripeApiVersion||typeof hook.id!=='string'||!/^we_[\w]+$/.test(hook.id)||!Array.isArray(hook.enabled_events))throw new SettingsError(409,'The existing webhook must use snapshot events at API version '+stripeApiVersion+'.');
-    const events=hook.enabled_events.includes('*')?['*']:[...new Set([...hook.enabled_events.map(String),...requiredBillingEvents])].sort();
+    const events=hook.enabled_events.includes('*')?['*']:[...new Set([...hook.enabled_events.map(String),...(profile.config.invoiceOnly?invoiceBillingEvents:requiredBillingEvents)])].sort();
     const fields:Record<string,string|boolean>={disabled:false};events.forEach((event,i)=>fields[`enabled_events[${i}]`]=event);
     const setup=new BillingService({...profileEnv(env,profile),BILLING_LIVE_WRITES:'1'},context.manifest,{...profile.config,allowLiveWrites:true});
     result=await setup.operation('setup.webhook',mutationKey(data),{id:hook.id,events,revision:data.revision},async op=>{const updated=await op.step('webhook','/webhook_endpoints/'+hook.id,fields,'/webhook_endpoints/'+hook.id);return {id:updated.id};});
@@ -159,14 +168,24 @@ async function setupAction(context: ModuleContext, path: string) {
 export function createManagedStripeBilling(): AdminModule {return {
   id: 'billing', version: 2, label: 'Billing', permission: 'billing:read', ui: 'stripe-billing', disableLocalDemo: true,
   description: 'Owner-managed Stripe connection, plans, policies and activation.',
+  anyStaffPermission:invoiceStaffGrants,
+  customerPermissions:customerInvoiceGrants,
+  async hasCustomerAccess(env,manifest){return (await readSettings(env as Env,manifest))?.value.config.invoiceOnly===true;},
+  async handleCustomer(context){
+    const active=await configuredBilling(context.env as Env,context.manifest).catch(()=>null);
+    if(!active?.module.handleCustomer)return json({error:'Company invoices are unavailable.'},404);
+    return active.module.handleCustomer({...context,env:active.env});
+  },
   hooks: ['/api/modules/billing/hooks/stripe', '/api/modules/billing/hooks/account'].map(path => ({path, async handle(context) {
     try {
       const saved = await readSettings(context.env as Env, context.manifest); if (!saved) return json({error: 'Stripe has not been connected.'}, 503);
       const profiles = billingProfiles(saved.value);
       let selected: BillingProfile | undefined;let authenticatedGrant=false;
+      let eventType:unknown;
       let request = context.request;
       if (path.endsWith('/stripe')) {
         const {input: event, bytes} = await payload(context.request, 262144);
+        eventType=event.type;
         request = new Request(context.request, {body: bytes});
         if (typeof event.livemode !== 'boolean') throw new SettingsError(400, 'Stripe event mode is missing.');
         selected = profiles[event.livemode ? 'live' : 'test'];
@@ -186,7 +205,7 @@ export function createManagedStripeBilling(): AdminModule {return {
       }
       const active = profileBilling(context.env as Env, selected);
       const response = await active.module.hooks!.find(hook => hook.path === path)!.handle({...context, request, env: active.env});
-      if (path.endsWith('/stripe') && response.ok) await context.env.DB.prepare('INSERT INTO billing_setup_health(scope,webhook_at) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET webhook_at=excluded.webhook_at').bind(billingScope(context.manifest,selected),now()).run();
+      if (path.endsWith('/stripe') && response.ok&&(!selected.config.invoiceOnly||invoiceBillingEvents.includes(String(eventType)))) await context.env.DB.prepare('INSERT INTO billing_setup_health(scope,webhook_at) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET webhook_at=excluded.webhook_at').bind(billingScope(context.manifest,selected),now()).run();
       return response;
     } catch (error) {return fail(error);}
   }})),

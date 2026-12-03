@@ -2,6 +2,33 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setupFixture,acceptedPolicies} from './billing-setup-fixture.ts';
 import {encryptSettings} from '../packages/admin/src/billing/settings-store.ts';
+import {invoiceBillingEvents} from '../packages/admin/src/billing/setup.ts';
+
+test('invoice-only managed setup requires signed invoice delivery and supports an empty catalog',async()=>{
+  const f=await setupFixture({config:{mode:'live'},liveGate:true,customers:true});
+  try{
+    f.protocol.hookEvents=[];
+    const profile={invoiceOnly:true,invoiceTimezone:'America/New_York',customerInvoiceVisibility:'sent',prices:[]};
+    assert.equal((await f.save('live',{...profile,invoiceTimezone:'bad/timezone'})).status,400);
+    assert.equal((await f.save('live',profile)).status,200);
+    assert.equal((await f.view()).setup.invoiceOnly,true);
+    assert.equal((await f.action('portal',{})).status,404);
+    assert.equal((await f.action('plan',{})).status,404);
+    assert.equal((await f.action('policies',{policies:acceptedPolicies})).status,200);
+    assert.equal((await f.action('webhook',{reviewed:true,idempotencyKey:'fixture-invoice-webhook'})).status,200);
+    assert.deepEqual(f.protocol.hookEvents,[...invoiceBillingEvents].sort());
+    await f.tick();
+    const event=f.protocol.event({id:'sub_fixture',object:'subscription',customer:'cus_unknown'},'evt_subscription','customer.subscription.updated');
+    assert.equal((await f.webhook(event)).status,200);
+    assert.equal((await f.action('activation',{enabled:true,confirmation:'ENABLE LIVE BILLING'})).status,409);
+    const invoiceEvent=f.protocol.event({id:'in_fixture',object:'invoice',customer:'cus_unknown'},'evt_invoice','invoice.created');
+    assert.equal((await f.webhook(invoiceEvent)).status,200);
+    const ready=await(await f.request('/settings/readiness?mode=live')).json() as {ready:boolean;checks:{id:string}[]};
+    assert.equal(ready.ready,true,JSON.stringify(ready));
+    assert.ok(ready.checks.every(check=>!['prices','portal'].includes(check.id)));
+    assert.equal((await f.action('activation',{enabled:true,confirmation:'ENABLE LIVE BILLING'})).status,200);
+  }finally{await f.app.dispose();}
+});
 
 test('managed billing is opt-in, owner-only, origin-bound and never exposes keys',async()=>{
   const f=await setupFixture();try{
