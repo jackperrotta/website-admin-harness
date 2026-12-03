@@ -19,6 +19,7 @@ import {webmasterFixture,webmasterConfig} from './webmaster-fixture.ts';
 import {pairingFixture} from './pairing-fixture.ts';
 import {signOnFixture} from './signon-fixture.ts';
 import {assertSafeArchive} from '../scripts/publication-safety.ts';
+import {prepareReleaseDocumentation} from '../scripts/release-docs.ts';
 import {emailFixture} from './email-campaigns-fixture.ts';
 import {searchConsoleFixture} from './search-console-fixture.ts';
 const npmCLI=process.env.npm_execpath;
@@ -26,6 +27,10 @@ const npm=(args: string[],cwd: string)=>execFileSync(process.execPath,[npmCLI!,.
 test('packed npm packages scaffold an external installation, agent kit, and safe website connection',async()=>{
   assert.ok(npmCLI,'Run tests using npm test');
   const root=await mkdtemp(join(tmpdir(),'vitris-admin-package-'));
+  if (!process.env.VITRIS_RELEASE_DIRECTORY) {
+    const {version} = JSON.parse(await readFile('packages/admin/package.json','utf8'));
+    await prepareReleaseDocumentation(resolve('.'),version);
+  }
   const pack=async(directory:string):Promise<PackedPackage>=>{
     const releaseDirectory=process.env.VITRIS_RELEASE_DIRECTORY;
     if(!releaseDirectory)return (JSON.parse(npm(['pack','--json','--pack-destination',root],resolve(directory))) as PackedPackage[])[0];
