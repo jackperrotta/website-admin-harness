@@ -1,3 +1,4 @@
+export * from './jobber.ts';
 import {schedulingPermissions} from './scheduling.ts';
 import {clientPortfolioPermissions} from './client-portfolio.ts';
 import {clientOnboardingPermissions} from './client-onboarding.ts';
@@ -21,7 +22,7 @@ export type CustomerPermission = typeof customerPermissions[number];
 export interface CustomerPrincipal {id:string; email:string}
 export interface CustomerCompany {id:string; name:string; reference:string|null}
 export interface CustomerMembership extends CustomerCompany {grants:CustomerPermission[]}
-export const permissions = ['leads:read', 'leads:write', 'analytics:read', 'search-console:manage', 'chatgpt-business:manage', 'settings:write', 'access:read', 'access:write', 'activity:read', 'tasks:read', 'tasks:write', ...customerStaffPermissions, ...schedulingPermissions, ...clientPortfolioPermissions, ...clientOnboardingPermissions, ...billingPermissions, ...emailCampaignPermissions] as const;
+export const permissions = ['leads:read', 'leads:write', 'analytics:read', 'search-console:manage', 'chatgpt-business:manage', 'jobber:manage', 'settings:write', 'access:read', 'access:write', 'activity:read', 'tasks:read', 'tasks:write', ...customerStaffPermissions, ...schedulingPermissions, ...clientPortfolioPermissions, ...clientOnboardingPermissions, ...billingPermissions, ...emailCampaignPermissions] as const;
 export type ExtensionPermission = `${string}:${string}:${string}`;
 export type Permission = typeof permissions[number] | ExtensionPermission;
 export type Role = 'owner' | 'administrator' | 'editor' | 'analyst';

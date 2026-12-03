@@ -23,6 +23,8 @@ import {SearchConsoleError,type SearchConsoleEnv} from './search-console/types.t
 import {chatgptBusinessModule, chatgptBusinessAvailable, readChatGPTBusinessStatus, isChatGPTBusinessStatusInput, saveChatGPTBusinessStatus} from './chatgpt-business.ts';
 
 interface EmailBinding {send(message: {to: string; from: string; subject: string; text: string}): Promise<unknown>}
+import {jobberModule, publicJobber, readJobber, saveJobber, validSettings} from './jobber.ts';
+
 export interface AdminEnv extends HarnessEnv, CalendarEnv, BookingEnv, AccountEnv, SignOnEnv, SearchConsoleEnv {
   WEBMASTER_PAIRING_KEY?:string;WEBMASTER_PAIRING_HTTP?:Pick<Fetcher,'fetch'>;WEBMASTER_PAIRING_FIXTURE_MODE?:string;
   DB: D1Database; ASSETS: Pick<Fetcher, 'fetch'>; ASSET_STORE?: R2Bucket;
@@ -108,7 +110,7 @@ export function createAdmin(input: unknown, options: {modules?: AdminModule[]} =
   const manifest = parseManifest(input);
   const extensions = [customerModule,...(options.modules||[])];
   const staff = staffRegistry(manifest,extensions);
-  const modules = [workQueueModule, schedulingModule, webmasterModule, chatgptBusinessModule, {id:'search-console',version:1,label:'Google Search Console',permission:'analytics:read' as const,description:'Google search performance and indexing connection'}, ...extensions]; validateModules(manifest, modules,staff.all);
+  const modules = [workQueueModule, schedulingModule, webmasterModule, jobberModule, chatgptBusinessModule, {id:'search-console',version:1,label:'Google Search Console',permission:'analytics:read' as const,description:'Google search performance and indexing connection'}, ...extensions]; validateModules(manifest, modules,staff.all);
   if (extensions.some(module=>!!module.handleCustomer!==!!module.customerPermissions?.length
     ||module.customerPermissions?.some(grant=>!customerPermissions.includes(grant)))) throw new Error('Customer routes must declare their required customer permissions');
   const hooks=(options.modules||[]).flatMap(module=>(module.hooks||[]).map(hook=>({...hook,moduleId:module.id})));
@@ -123,12 +125,13 @@ export function createAdmin(input: unknown, options: {modules?: AdminModule[]} =
       const url = new URL(request.url); const path = url.pathname;
       if (url.origin !== manifest.adminOrigin) throw new HttpError(421, 'This hostname is not configured for this installation');
       if (isLoopback(manifest.adminOrigin) && !local(manifest, env)) throw new HttpError(503, 'Local installation requires explicit local mode');
+      const jobberRoute = path === '/api/jobber/v1/placements';
       const bookingRoute = path.startsWith('/api/booking/v1/');
       const hook=hooks.find(h=>h.path===path);
       const publicRoute=publicRoutes.find(r=>r.path===path);
       const signOnRoute=path.startsWith(signOnBase+'/'),signOnMachine=['register','exchange','introspect'].some(action=>path===signOnBase+'/'+action);
       const pairingRoute=path.startsWith(pairingBase+'/'),pairingMachine=['request','poll','exchange','report','rotate','revoke'].some(action=>path===pairingBase+'/'+action);
-      if (!bookingRoute && !hook && !publicRoute && !pairingMachine && !signOnMachine && !['GET','HEAD'].includes(request.method) && request.headers.get('origin') !== manifest.adminOrigin) throw new HttpError(403, 'Origin check failed');
+      if (!jobberRoute && !bookingRoute && !hook && !publicRoute && !pairingMachine && !signOnMachine && !['GET','HEAD'].includes(request.method) && request.headers.get('origin') !== manifest.adminOrigin) throw new HttpError(403, 'Origin check failed');
       const calendarCallback = path.match(/^\/api\/scheduling\/oauth\/(google|microsoft)\/callback$/);
       if(path==='/api/search-console/oauth/callback'&&request.method==='GET'){
         if(!manifest.modules.includes('search-console'))throw new HttpError(404,'Search Console is disabled');
@@ -138,6 +141,7 @@ export function createAdmin(input: unknown, options: {modules?: AdminModule[]} =
       else if(signOnRoute)response=await new SignOnService(env,manifest).handle(request,signOnMachine?null:await session(env,request,manifest));
       else if(pairingRoute)response=await new PairingIssuer(env,manifest).handle(request,pairingMachine?null:await session(env,request,manifest));
       else if(hook){if(!manifest.modules.includes(hook.moduleId))throw new HttpError(404,'Module is disabled');if(request.method!=='POST')throw new HttpError(405,'Method not allowed');response=await hook.handle({request,env,manifest,context});}
+      else if (jobberRoute) response = await publicJobber(request,env.DB,manifest);
       else if (bookingRoute) response = await new PublicBooking(env, manifest).handle(request);
       else if(path==='/api/customer'||path.startsWith('/api/customer/')) response=await new CustomerService(env,manifest,extensions).portal(request,env);
       else if(path==='/customer'||path.startsWith('/customer/')){
@@ -261,6 +265,20 @@ async function api(request: Request, env: AdminEnv, manifest: AdminManifest, dem
     return json({ok:true},200,{'set-cookie':sessionCookie('',manifest,true)});
   }
   const site = manifest.site.id;
+  if (path === '/api/settings/jobber') {
+    if (!manifest.modules.includes(jobberModule.id)) throw new HttpError(404,'Jobber forms are disabled');
+    permission(user,jobberModule.permission);
+    if (method !== 'GET' && method !== 'POST') throw new HttpError(405,'Method not allowed');
+    if (!await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='jobber_forms'").first())
+      throw new HttpError(503,'Apply the Jobber forms migration to this installation before configuring forms.');
+    if (method === 'GET') return json(await readJobber(env.DB,manifest));
+    const input = await body(request);
+    if (!validSettings(input)) throw new HttpError(400,'Enter a public Jobber form sharing link for each enabled form.');
+    const saved = await saveJobber(env.DB,manifest,input);
+    if (!saved) throw new HttpError(409,'Settings changed in another session. Reload the saved forms before editing.');
+    await audit(env,user,'Updated Jobber website forms',manifest);
+    return json(saved);
+  }
   if (path === '/api/settings/chatgpt-business') {
     if (!manifest.modules.includes(chatgptBusinessModule.id) || !manifest.chatgptBusiness) throw new HttpError(404, 'Businesses in ChatGPT is disabled');
     if (user.role !== 'owner' || user.webmaster) throw new HttpError(403, 'Only the installation owner can manage this setup');

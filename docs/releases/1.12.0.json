@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "version": "1.12.0",
+  "packages": {
+    "runtime": {
+      "title": "Per-client Jobber forms in Settings",
+      "notesScope": "package",
+      "notes": [
+        "Adds independent booking and quote request controls with permission checks, installation-scoped storage and conflict detection when settings change.",
+        "Adds a read-only website endpoint for active forms, an additive D1 migration and a local plan/apply command to pair a website with its admin."
+      ]
+    },
+    "contracts": {
+      "title": "Jobber form settings and public embed destinations",
+      "notesScope": "package",
+      "notes": [
+        "Exports booking and quote placement types and validates supported public Jobber form links and embed snippets.",
+        "Adds the Jobber management permission used by installation owners and administrators."
+      ]
+    },
+    "initializer": {
+      "title": "Initialize with the Jobber-capable admin runtime",
+      "notesScope": "package",
+      "notes": [
+        "Version/dependency-only update pinning the admin runtime to 1.12.0. Booking and quote placements start disabled."
+      ]
+    }
+  }
+}

@@ -2,7 +2,7 @@ import React from 'react';
 import {coreSections,isObject,type BootstrapResponse,userCan} from '../../../contracts/src/index.ts';
 import type {AdminScreenProps,AdminScreenRequest,AdminShellOptions} from './screen-types.ts';
 
-const reserved = new Set<string>([...coreSections,'work-queue','scheduling','webmaster','search-console','chatgpt-business',
+const reserved = new Set<string>([...coreSections,'work-queue','scheduling','webmaster','search-console','jobber','chatgpt-business',
   'email-campaigns','client-portfolio','client-onboarding','billing','account-billing','customers','webmaster-pairing','webmaster-sso','webmaster-sso-authorize']);
 type Screens=Map<string,React.LazyExoticComponent<React.ComponentType<AdminScreenProps>>>;
 
