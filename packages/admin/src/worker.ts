@@ -4,12 +4,15 @@ import {webmasterModule,webmasterUser,webmasterRoute,webmasterSchema,resolveTeam
 import {PairingIssuer} from './pairing/issuer.ts';
 import {PairingError,pairingBase} from './pairing/protocol.ts';
 import {AccountService,AccountError,type AccountEnv} from './accounts.ts';
+import {CustomerService,customerModule} from './customers.ts';
+import {annotationModule, annotationFrameHeaders} from './website-annotations.ts';
+import {staffGrantsRoute,staffRegistry,withStaffGrants,type StaffRegistry} from './staff-grants.ts';
 import {LeadError, listLeads, saveFollowUp, followUpInput, followUpsAvailable} from './leads.ts';
 import {NotificationService} from './scheduling/notifications.ts';
 import {PublicBooking} from './scheduling/public.ts';
 import type {BookingEnv} from './scheduling/booking-env.ts';
 import {passwordReady, verifyPassword} from './password.ts';
-import {parseManifest, validateModules, workQueueModule, userCan, isLoopback, type AdminManifest, type User, type BootstrapResponse, type LeadsResponse, type LeadRow, type AnalyticsResponse, type AnalyticsRow, type SettingsResponse, type RowsResponse, type AccessRow, type ActivityRow, type TaskRow, type Permission} from '../../contracts/src/index.ts';
+import {parseManifest, validateModules, workQueueModule, userCan, isLoopback, customerPermissions, type AdminManifest, type User, type BootstrapResponse, type LeadsResponse, type LeadRow, type AnalyticsResponse, type AnalyticsRow, type SettingsResponse, type RowsResponse, type AccessRow, type ActivityRow, type TaskRow, type Permission, type CustomerPrincipal, type CustomerCompany, type CustomerPermission, type ExtensionPermission, type Role} from '../../contracts/src/index.ts';
 import {harnessRequest,HarnessError,type HarnessEnv} from './harness.ts';
 import {schedulingModule, handleScheduling, hasSchedulingAccess} from './scheduling/module.ts';
 import {SchedulingError} from './scheduling/store.ts';
@@ -19,16 +22,27 @@ import {SearchConsoleService} from './search-console/service.ts';
 import {searchWindow} from './search-console/query.ts';
 import {SearchConsoleError,type SearchConsoleEnv} from './search-console/types.ts';
 import {chatgptBusinessModule, chatgptBusinessAvailable, readChatGPTBusinessStatus, isChatGPTBusinessStatusInput, saveChatGPTBusinessStatus} from './chatgpt-business.ts';
+import {jobberModule, publicJobber, readJobber, saveJobber, validSettings} from './jobber.ts';
 
 interface EmailBinding {send(message: {to: string; from: string; subject: string; text: string}): Promise<unknown>}
 export interface AdminEnv extends HarnessEnv, CalendarEnv, BookingEnv, AccountEnv, SignOnEnv, SearchConsoleEnv {
   WEBMASTER_PAIRING_KEY?:string;WEBMASTER_PAIRING_HTTP?:Pick<Fetcher,'fetch'>;WEBMASTER_PAIRING_FIXTURE_MODE?:string;
   DB: D1Database; ASSETS: Pick<Fetcher, 'fetch'>; ASSET_STORE?: R2Bucket;
-  MODE?: string; PASSWORD_LOGIN?: string; PASSWORD_PEPPER?: string; AUTH_EMAIL?: EmailBinding; AUTH_FROM?: string;
+  MODE?: string; PASSWORD_LOGIN?: string; PASSWORD_PEPPER?: string; AUTH_EMAIL?: EmailBinding; AUTH_FROM?: string; CUSTOMER_ARTWORK_ENABLED?:string;
 }
-export interface ModuleContext {request: Request; env: AdminEnv; manifest: AdminManifest; user: User; require: (permission: Permission) => void; audit: (action: string) => Promise<unknown>}
+export interface ModuleContext {request: Request; env: AdminEnv; manifest: AdminManifest; user: User; require: (permission: Permission) => void; audit: (action: string) => Promise<unknown>; modules?:readonly AdminModule[]}
 export interface ModuleServiceContext {request:Request;env:AdminEnv;manifest:AdminManifest;context?:ExecutionContext}
-export interface AdminModule {id: string; version: number; label: string; permission: Permission; description: string; ui?:'stripe-billing'|'stripe-account'|'email-campaigns'; disableLocalDemo?: true; handle: (context: ModuleContext) => Promise<Response>; hooks?:readonly {path:string;handle:(context:ModuleServiceContext)=>Promise<Response>}[]; publicRoutes?:readonly {path:string;methods:readonly string[];retainWhenDisabled?:true;handle:(context:ModuleServiceContext)=>Promise<Response>}[]; queue?:{name:string;retainWhenDisabled?:true;handle:(batch:MessageBatch<unknown>,env:AdminEnv,manifest:AdminManifest)=>Promise<void>}; maintenance?:(env:AdminEnv,manifest:AdminManifest)=>Promise<void>; scheduled?:(env:AdminEnv,manifest:AdminManifest)=>Promise<void>}
+export interface CustomerModuleContext extends ModuleServiceContext {
+  path:string; customer:CustomerPrincipal; company:CustomerCompany;
+  require:(permission:CustomerPermission)=>void; recheck:(permission:CustomerPermission)=>Promise<void>;
+  membershipCondition:(permission:CustomerPermission)=>{sql:string;values:unknown[]};
+}
+export interface AdminModule {id: string; version: number; label: string; permission: Permission; description: string; ui?:'stripe-billing'|'stripe-account'|'email-campaigns'|'customers'; disableLocalDemo?: true; handle: (context: ModuleContext) => Promise<Response>; hooks?:readonly {path:string;handle:(context:ModuleServiceContext)=>Promise<Response>}[]; publicRoutes?:readonly {path:string;methods:readonly string[];retainWhenDisabled?:true;handle:(context:ModuleServiceContext)=>Promise<Response>}[]; queue?:{name:string;retainWhenDisabled?:true;handle:(batch:MessageBatch<unknown>,env:AdminEnv,manifest:AdminManifest)=>Promise<void>}; maintenance?:(env:AdminEnv,manifest:AdminManifest)=>Promise<void>; scheduled?:(env:AdminEnv,manifest:AdminManifest)=>Promise<void>;
+  staffPermissions?:Readonly<Partial<Record<ExtensionPermission,readonly Role[]>>>;
+  customerPermissions?:readonly CustomerPermission[]; handleCustomer?:(context:CustomerModuleContext)=>Promise<Response>;
+  hasCustomerAccess?:(env:AdminEnv,manifest:AdminManifest)=>Promise<boolean>;
+  anyStaffPermission?:readonly Permission[];
+}
 const now = () => Math.floor(Date.now() / 1000);
 const cookieName = '__Host-vitris-admin';
 async function digest(value: string) {
@@ -95,7 +109,11 @@ async function seedDemo(env: AdminEnv, manifest: AdminManifest) {
 
 export function createAdmin(input: unknown, options: {modules?: AdminModule[]} = {}) {
   const manifest = parseManifest(input);
-  const modules = [workQueueModule, schedulingModule, webmasterModule, chatgptBusinessModule, {id:'search-console',version:1,label:'Google Search Console',permission:'analytics:read' as const,description:'Google search performance and indexing connection'}, ...(options.modules || [])]; validateModules(manifest, modules);
+  const extensions = [customerModule,annotationModule,...(options.modules||[])];
+  const staff = staffRegistry(manifest,extensions);
+  const modules = [workQueueModule, schedulingModule, webmasterModule, jobberModule, chatgptBusinessModule, {id:'search-console',version:1,label:'Google Search Console',permission:'analytics:read' as const,description:'Google search performance and indexing connection'}, ...extensions]; validateModules(manifest, modules,staff.all);
+  if (extensions.some(module=>!!module.handleCustomer!==!!module.customerPermissions?.length
+    ||module.customerPermissions?.some(grant=>!customerPermissions.includes(grant)))) throw new Error('Customer routes must declare their required customer permissions');
   const hooks=(options.modules||[]).flatMap(module=>(module.hooks||[]).map(hook=>({...hook,moduleId:module.id})));
   if(hooks.some(h=>!new RegExp(`^/api/modules/${h.moduleId}/hooks/[a-z][a-z0-9-]*$`).test(h.path))||new Set(hooks.map(h=>h.path)).size!==hooks.length)throw new Error('Module hooks need unique exact paths within their own hooks namespace');
   const publicRoutes=(options.modules||[]).flatMap(module=>(module.publicRoutes||[]).map(route=>({...route,moduleId:module.id})));
@@ -109,11 +127,12 @@ export function createAdmin(input: unknown, options: {modules?: AdminModule[]} =
       if (url.origin !== manifest.adminOrigin) throw new HttpError(421, 'This hostname is not configured for this installation');
       if (isLoopback(manifest.adminOrigin) && !local(manifest, env)) throw new HttpError(503, 'Local installation requires explicit local mode');
       const bookingRoute = path.startsWith('/api/booking/v1/');
+      const jobberRoute = path === '/api/jobber/v1/placements';
       const hook=hooks.find(h=>h.path===path);
       const publicRoute=publicRoutes.find(r=>r.path===path);
       const signOnRoute=path.startsWith(signOnBase+'/'),signOnMachine=['register','exchange','introspect'].some(action=>path===signOnBase+'/'+action);
       const pairingRoute=path.startsWith(pairingBase+'/'),pairingMachine=['request','poll','exchange','report','rotate','revoke'].some(action=>path===pairingBase+'/'+action);
-      if (!bookingRoute && !hook && !publicRoute && !pairingMachine && !signOnMachine && !['GET','HEAD'].includes(request.method) && request.headers.get('origin') !== manifest.adminOrigin) throw new HttpError(403, 'Origin check failed');
+      if (!jobberRoute && !bookingRoute && !hook && !publicRoute && !pairingMachine && !signOnMachine && !['GET','HEAD'].includes(request.method) && request.headers.get('origin') !== manifest.adminOrigin) throw new HttpError(403, 'Origin check failed');
       const calendarCallback = path.match(/^\/api\/scheduling\/oauth\/(google|microsoft)\/callback$/);
       if(path==='/api/search-console/oauth/callback'&&request.method==='GET'){
         if(!manifest.modules.includes('search-console'))throw new HttpError(404,'Search Console is disabled');
@@ -123,17 +142,24 @@ export function createAdmin(input: unknown, options: {modules?: AdminModule[]} =
       else if(signOnRoute)response=await new SignOnService(env,manifest).handle(request,signOnMachine?null:await session(env,request,manifest));
       else if(pairingRoute)response=await new PairingIssuer(env,manifest).handle(request,pairingMachine?null:await session(env,request,manifest));
       else if(hook){if(!manifest.modules.includes(hook.moduleId))throw new HttpError(404,'Module is disabled');if(request.method!=='POST')throw new HttpError(405,'Method not allowed');response=await hook.handle({request,env,manifest,context});}
+      else if (jobberRoute) response = await publicJobber(request,env.DB,manifest);
       else if (bookingRoute) response = await new PublicBooking(env, manifest).handle(request);
+      else if(path==='/api/customer'||path.startsWith('/api/customer/')) response=await new CustomerService(env,manifest,extensions).portal(request,env);
+      else if(path==='/customer'||path.startsWith('/customer/')){
+        if(!manifest.modules.includes('customers'))throw new HttpError(404,'Customer accounts are disabled');
+        response=await env.ASSETS.fetch(request);
+      }
       else if (calendarCallback && request.method === 'GET') {
         if (!manifest.modules.includes('scheduling')) throw new HttpError(404,'Module is disabled');
         response = await new CalendarService(env, manifest).complete(request, calendarCallback[1] as 'google' | 'microsoft');
       }
       else if (!path.startsWith('/api/')) response = await env.ASSETS.fetch(request);
-      else response = await api(request, env, manifest, local(manifest, env) && !manifest.reportingPairing && !manifest.webmasterSignOn && !(options.modules || []).some(m => manifest.modules.includes(m.id) && m.disableLocalDemo), path, url, options.modules || []);
+      else response = await api(request, env, manifest, local(manifest, env) && !manifest.reportingPairing && !manifest.webmasterSignOn && !extensions.some(m => manifest.modules.includes(m.id) && m.disableLocalDemo), path, url, extensions,staff);
     } catch (error) {
       response = error instanceof SearchConsoleError || error instanceof PairingError || error instanceof WebmasterError || error instanceof LeadError || error instanceof AccountError || error instanceof HttpError || error instanceof HarnessError || error instanceof SchedulingError || error instanceof CalendarError ? json({error: error.message,...(error instanceof PairingError||error instanceof SearchConsoleError?{code:error.code}:{})}, error.status) : json({error: 'The admin service could not complete this request. Check its database and bindings.'}, 500);
     }
     if(context&&request.method==='POST'&&response.ok&&/^\/api\/(auth|access\/invitations)/.test(new URL(request.url).pathname))context.waitUntil(new AccountService(env,manifest).tick().catch(()=>{}));
+    if(context&&request.method==='POST'&&response.ok&&/^\/api\/(customer\/reset$|modules\/customers\/[^/]+\/invitations(?:$|\/[^/]+\/resend$))/.test(new URL(request.url).pathname))context.waitUntil(new CustomerService(env,manifest).drainMail().catch(()=>{}));
     const headers = new Headers(response.headers);
     headers.set('cache-control', 'no-store'); headers.set('x-content-type-options', 'nosniff');
     headers.set('referrer-policy', 'no-referrer'); headers.set('x-frame-options', 'DENY');
@@ -144,10 +170,14 @@ export function createAdmin(input: unknown, options: {modules?: AdminModule[]} =
       headers.set('x-frame-options','SAMEORIGIN');headers.set('x-robots-tag','noindex, noarchive');
     }
     if(publicRoutes.some(r=>r.path===new URL(request.url).pathname)&&response.headers.get('content-type')?.startsWith('text/html')){headers.set('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");headers.set('x-robots-tag','noindex, noarchive');}
+    annotationFrameHeaders(request,response,headers);
     return new Response(response.body, {status: response.status, headers});
   }, async scheduled(_controller: ScheduledController, env: AdminEnv) {
     const failures:unknown[]=[];const run=async(task:()=>Promise<unknown>)=>{try{await task();}catch(error){failures.push(error);}};
     await run(()=>new AccountService(env,manifest).tick());
+    const customers=new CustomerService(env,manifest);
+    await run(()=>customers.drainMail());
+    await run(()=>customers.maintenance());
     if (manifest.modules.includes('scheduling')) {await run(()=>new CalendarService(env, manifest).tick());await run(()=>new NotificationService(env, manifest).tick());}
     if (manifest.modules.includes('search-console')) await run(()=>new SearchConsoleService(env,manifest).tick());
     for(const module of options.modules||[]){if(manifest.modules.includes(module.id)&&module.scheduled)await run(()=>module.scheduled!(env,manifest));else if(!manifest.modules.includes(module.id)&&module.maintenance)await run(()=>module.maintenance!(env,manifest));}
@@ -155,17 +185,17 @@ export function createAdmin(input: unknown, options: {modules?: AdminModule[]} =
   },async queue(batch:MessageBatch<unknown>,env:AdminEnv){const module=queues.find(m=>m.queue!.name===batch.queue);if(!module||!manifest.modules.includes(module.id)&&!module.queue!.retainWhenDisabled)throw new Error('Queue is not registered for this installation.');await module.queue!.handle(batch,env,manifest);}};
 }
 
-async function api(request: Request, env: AdminEnv, manifest: AdminManifest, demo: boolean, path: string, url: URL, extensions: AdminModule[]): Promise<Response> {
+async function api(request: Request, env: AdminEnv, manifest: AdminManifest, demo: boolean, path: string, url: URL, extensions: AdminModule[],staff:StaffRegistry): Promise<Response> {
   const method = request.method;
   const accounts=new AccountService(env,manifest);
-  const enabled = [workQueueModule, schedulingModule, ...extensions.map(({id,version,label,permission,description,ui})=>({id,version,label,permission,description,...(ui?{ui}:{})}))].filter(x => manifest.modules.includes(x.id));
+  const enabled: (import('../../contracts/src/index.ts').ModuleDefinition & {anyStaffPermission?:readonly Permission[]})[] = [workQueueModule, schedulingModule, ...extensions.map(({id,version,label,permission,description,ui,anyStaffPermission})=>({id,version,label,permission,description,...(ui?{ui}:{}),...anyStaffPermission&&{anyStaffPermission}}))].filter(x => manifest.modules.includes(x.id));
   if (path === '/api/bootstrap' && method === 'GET') {
-    const user = await session(env, request, manifest);
+    const user = await withStaffGrants(env,manifest,staff,await session(env, request, manifest));
     let theme=manifest.theme||null;
     let themeStatus:BootstrapResponse['themeStatus']=theme?'installation':'default';
     if(manifest.backend){try{const status=await harnessRequest(manifest,env,'status');if(status.theme){theme=status.theme;themeStatus='website';}else if(!theme)themeStatus='unavailable';}catch{if(!theme)themeStatus='unavailable';}}
     const schedulingAllowed = user && !user.webmaster && manifest.modules.includes('scheduling') ? await hasSchedulingAccess(env.DB, manifest.site.id, user) : false;
-    return json<BootstrapResponse>({chatgptBusinessEnabled:manifest.modules.includes(chatgptBusinessModule.id),searchConsoleEnabled:manifest.modules.includes('search-console'),webmasterEnabled:manifest.modules.includes('webmaster'),manifest:{...manifest,chatgptBusiness:undefined}, theme, themeStatus, user, accountAuth:await accounts.capabilities(user), passwordLogin:passwordReady(env), emailLoginConfigured:!!env.AUTH_EMAIL && !!env.AUTH_FROM && !accounts.enabled, privateLocalSignIn:local(manifest,env) && !demo && !passwordReady(env) && !accounts.enabled && !env.AUTH_EMAIL, localDemo: demo && (!manifest.backend || isLoopback(manifest.backend.origin)), connected:!!manifest.backend, modules: enabled.filter(x => user && (x.id === 'scheduling' ? schedulingAllowed : userCan(user, x.permission))), capabilities: user ? ['leads','analytics','settings','access','activity'].filter(x => x==='settings'&&(manifest.modules.includes('webmaster')||manifest.modules.includes('search-console')&&userCan(user,'search-console:manage'))||userCan(user, ({leads:'leads:read',analytics:'analytics:read',settings:'settings:write',access:'access:read',activity:'activity:read'} as Record<string,Permission>)[x])) : []});
+    return json<BootstrapResponse>({chatgptBusinessEnabled:manifest.modules.includes(chatgptBusinessModule.id),searchConsoleEnabled:manifest.modules.includes('search-console'),webmasterEnabled:manifest.modules.includes('webmaster'),manifest:{...manifest,chatgptBusiness:undefined}, theme, themeStatus, user, accountAuth:await accounts.capabilities(user), passwordLogin:passwordReady(env), emailLoginConfigured:!!env.AUTH_EMAIL && !!env.AUTH_FROM && !accounts.enabled, privateLocalSignIn:local(manifest,env) && !demo && !passwordReady(env) && !accounts.enabled && !env.AUTH_EMAIL, localDemo: demo && (!manifest.backend || isLoopback(manifest.backend.origin)), connected:!!manifest.backend, modules: enabled.filter(x => user && (x.id === 'scheduling' ? schedulingAllowed : (userCan(user, x.permission)||x.anyStaffPermission?.some(p=>userCan(user,p))))), capabilities: user ? ['leads','analytics','settings','access','activity'].filter(x => x==='settings'&&(manifest.modules.includes('webmaster')||manifest.modules.includes('search-console')&&userCan(user,'search-console:manage'))||userCan(user, ({leads:'leads:read',analytics:'analytics:read',settings:'settings:write',access:'access:read',activity:'activity:read'} as Record<string,Permission>)[x])) : []});
   }
   const publicAccount=await accounts.publicRoute(request,path);if(publicAccount)return publicAccount;
   if(accounts.enabled&&['/api/auth/request','/api/auth/confirm'].includes(path))throw new HttpError(404,'Not found');
@@ -227,8 +257,9 @@ async function api(request: Request, env: AdminEnv, manifest: AdminManifest, dem
     const response=await startSession(env,accepted.user_id,manifest);
     await audit(env,identity,'Signed in',manifest); return response;
   }
-  const user = await session(env,request,manifest);
+  const user = await withStaffGrants(env,manifest,staff,await session(env,request,manifest));
   if (!user) throw new HttpError(401,'Sign in to continue');
+  if(path==='/api/access/staff-grants')return staffGrantsRoute(request,env,manifest,staff,user);
   const accountRoute=await accounts.access(request,path,user);if(accountRoute)return accountRoute;
   if (path === '/api/auth/logout' && method === 'POST') {
     // Deleting all sessions for this user makes logout definitive across devices.
@@ -236,6 +267,20 @@ async function api(request: Request, env: AdminEnv, manifest: AdminManifest, dem
     return json({ok:true},200,{'set-cookie':sessionCookie('',manifest,true)});
   }
   const site = manifest.site.id;
+  if (path === '/api/settings/jobber') {
+    if (!manifest.modules.includes(jobberModule.id)) throw new HttpError(404,'Jobber forms are disabled');
+    permission(user,jobberModule.permission);
+    if (method !== 'GET' && method !== 'POST') throw new HttpError(405,'Method not allowed');
+    if (!await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='jobber_forms'").first())
+      throw new HttpError(503,'Apply the Jobber forms migration to this installation before configuring forms.');
+    if (method === 'GET') return json(await readJobber(env.DB,manifest));
+    const input = await body(request);
+    if (!validSettings(input)) throw new HttpError(400,'Enter a public Jobber form sharing link for each enabled form.');
+    const saved = await saveJobber(env.DB,manifest,input);
+    if (!saved) throw new HttpError(409,'Settings changed in another session. Reload the saved forms before editing.');
+    await audit(env,user,'Updated Jobber website forms',manifest);
+    return json(saved);
+  }
   if (path === '/api/settings/chatgpt-business') {
     if (!manifest.modules.includes(chatgptBusinessModule.id) || !manifest.chatgptBusiness) throw new HttpError(404, 'Businesses in ChatGPT is disabled');
     if (user.role !== 'owner' || user.webmaster) throw new HttpError(403, 'Only the installation owner can manage this setup');
@@ -384,8 +429,8 @@ async function api(request: Request, env: AdminEnv, manifest: AdminManifest, dem
   for (const extension of extensions) {
     if (path === `/api/modules/${extension.id}` || path.startsWith(`/api/modules/${extension.id}/`)) {
       if (!manifest.modules.includes(extension.id)) throw new HttpError(404,'Module is disabled');
-      permission(user,extension.permission);
-      return extension.handle({request,env,manifest,user,require:p=>permission(user,p),audit:action=>audit(env,user,action,manifest)});
+      if(!extension.anyStaffPermission?.some(p=>userCan(user,p)))permission(user,extension.permission);
+      return extension.handle({request,env,manifest,user,require:p=>permission(user,p),audit:action=>audit(env,user,action,manifest),modules:extensions});
     }
   }
   throw new HttpError(404,'Not found');

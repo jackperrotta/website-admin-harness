@@ -1,0 +1,20 @@
+.customer-portal {max-width: 56rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3rem);}
+.customer-heading,.customer-list li {display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .65rem;}
+.customer-heading {margin-bottom: 1.2rem;}
+.customer-heading h1 {margin: 0;}
+.customer-heading p {margin: 0 0 .35rem;}
+.customer-stack {display: grid; gap: 1rem;}
+.customer-card {padding: clamp(1rem, 3vw, 1.5rem);}
+.customer-card h2 {margin: 0 0 1rem;}
+.customer-form {display: grid; gap: .85rem; max-width: 32rem;}
+.customer-form input:not([type=checkbox]),.customer-card select {display: block; margin-top: .3rem; width: 100%;}
+.customer-form button {justify-self: start;}
+.customer-grants {border: 0; padding: 0; margin: .75rem 0;}
+.customer-grants label {display: flex; align-items: center; gap: .5rem; margin-top: .4rem;}
+.customer-grants input {width: auto; margin: 0;}
+.customer-list {list-style: none; padding: 0; margin: 0;}
+.customer-list li,.customer-member {padding: .75rem 0; border-bottom: 1px solid var(--border, #ddd); overflow-wrap: anywhere;}
+.customer-list li:last-child,.customer-member:last-child {border-bottom: 0;}
+.customer-member small,.customer-list small {display: block; margin-top: .25rem;}
+.customer-actions {display: flex; align-items: center; flex-wrap: wrap; gap: .55rem;}
+.customer-workspace a,.customer-portal a {text-decoration: underline; text-underline-offset: .2em;}

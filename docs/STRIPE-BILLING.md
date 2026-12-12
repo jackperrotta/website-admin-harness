@@ -8,6 +8,8 @@ Implemented flows include account/mode verification, customer creation or delibe
 
 The account integration requires valid matching-mode credentials. A live key is not a sandbox key. Live mutations stay disabled unless the installation explicitly enables both the source configuration flag and environment flag. A successful account read does not prove real payment, invoice email, or webhook delivery; complete independent sandbox acceptance before rollout.
 
+For company accounts on the seller installation, enable the customer portal and select invoice-only mode. The operator can delegate drafting, finalization and sending independently of Stripe settings. Customers see the invoices linked to their active company, with date-based deadlines and hosted payment access for contacts with the proper grants. See [the company invoice workflow](../packages/admin/agent/refs/customers.md) for configuration, migration and acceptance steps.
+
 See [the packaged agent workflow](../packages/admin/agent/refs/billing.md) for configuration, migration, permissions, secret handling, webhook setup, client grants, scheduling, installation planning and recovery. `vitris-admin billing-plan --dir EXISTING_ADMIN --from PRIVATE_BILLING_CONFIG.json` produces a private installation checklist without account requests or cloud changes.
 
 The optional migration is `packages/admin/modules/billing/migrations/0010_stripe_billing.sql`. It is not part of ordinary initializer migrations. The exact hook routes exist only when the trusted module is registered and enabled; all other browser routes retain session, permission and Origin checks.

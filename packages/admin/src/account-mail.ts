@@ -1,5 +1,6 @@
 import {parseManifest} from '../../contracts/src/index.ts';
 import {AccountService,type AccountEnv,type AuthEmailMessage} from './accounts.ts';
+import {CustomerService} from './customers.ts';
 
 /** Deploy without routes, workers.dev or preview URLs; bind only the matching Pages project. */
 export function createAccountMailWorker(input:unknown){
@@ -23,6 +24,6 @@ export function createAccountMailWorker(input:unknown){
    try{await env.AUTH_EMAIL!.send(message);return Response.json({ok:true});}
    catch{return new Response('Account mail was not accepted',{status:502});}
   },
-  async scheduled(_controller:ScheduledController,env:AccountEnv){await new AccountService(env,manifest).tick();},
+  async scheduled(_controller:ScheduledController,env:AccountEnv){await Promise.all([new AccountService(env,manifest).tick(),new CustomerService(env,manifest).drainMail()]);},
  };
 }

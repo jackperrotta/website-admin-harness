@@ -28,6 +28,7 @@ export const billingScope = (m:Manifest,p:BillingProfile) => JSON.stringify([m.i
 export function profileEnv(env:StripeBillingEnv,p:BillingProfile):StripeBillingEnv {return {...env,STRIPE_SECRET_KEY:p.secretKey,STRIPE_WEBHOOK_SECRET:p.webhookSecret};}
 export function profileConfig(p:BillingProfile) {return {...p.config,allowLiveWrites:!!p.activation};}
 export const requiredBillingEvents=['price.created','billing_portal.configuration.created','invoice.created','invoice.finalized','invoice.paid','invoice.payment_failed','invoice.payment_action_required','invoice.voided','invoice.marked_uncollectible','customer.subscription.created','customer.subscription.updated','customer.subscription.deleted','checkout.session.completed','checkout.session.expired','checkout.session.async_payment_succeeded','checkout.session.async_payment_failed','payment_intent.succeeded','payment_intent.payment_failed','payment_intent.processing','payment_intent.canceled'];
+export const invoiceBillingEvents=[...requiredBillingEvents.filter(event=>event.startsWith('invoice.')),'invoice.sent','invoice.updated'];
 
 export async function portalFields(env:StripeBillingEnv,manifest:Manifest,p:BillingProfile) {
   const policies=p.policies||defaultPolicies, stripe=new StripeClient(profileEnv(env,p),manifest,p.config);
@@ -77,19 +78,22 @@ export async function readiness(env:StripeBillingEnv & BillingSettingsEnv,manife
   const checks:ReadinessCheck[]=[], add=(id:string,label:string,ok:boolean,detail:string)=>checks.push({id,label,ok,detail});
   const s=new BillingService(profileEnv(env,p),manifest,p.config);
   try{const a=await s.stripe.verify();add('account','Stripe account',p.config.mode==='test'||a.charges_enabled===true&&a.payouts_enabled===true,'Account and mode verified; live accounts need payments and payouts enabled.');}catch{add('account','Stripe account',false,'Check the saved key, account and read permissions.');}
-  try{const prices=await s.prices();add('prices','Approved plans',prices.length>0,'Approve at least one fixed price from this mode.');}catch{add('prices','Approved plans',false,'An approved price is unavailable or unsupported.');}
-  try{add('portal','Client billing policies',await portalMatches(env,manifest,p),'Apply policies, including invoice history and payment-method updates, and recheck after Stripe Dashboard edits.');}catch{add('portal','Client billing policies',false,'Apply the saved policies to a dedicated Stripe portal configuration.');}
-  try{const hooks=await s.stripe.call('/webhook_endpoints','GET',{limit:100});const match=Array.isArray(hooks.data)&&hooks.data.some(h=>isObject(h)&&h.url===manifest.adminOrigin+'/api/modules/billing/hooks/stripe'&&h.livemode===(p.config.mode==='live')&&h.status==='enabled'&&h.api_version===stripeApiVersion&&Array.isArray(h.enabled_events)&&(h.enabled_events.includes('*')||requiredBillingEvents.every(e=>(h.enabled_events as unknown[]).includes(e))));add('webhook','Stripe webhook configuration',!!p.webhookSecret&&!!match,'Use the exact admin endpoint, matching signing secret, snapshot API version and required events.');}catch{add('webhook','Stripe webhook configuration',false,'Webhook read permission and a version-pinned endpoint are required.');}
+  if(!p.config.invoiceOnly){
+    try{const prices=await s.prices();add('prices','Approved plans',prices.length>0,'Approve at least one fixed price from this mode.');}catch{add('prices','Approved plans',false,'An approved price is unavailable or unsupported.');}
+    try{add('portal','Client billing policies',await portalMatches(env,manifest,p),'Apply policies, including invoice history and payment-method updates, and recheck after Stripe Dashboard edits.');}catch{add('portal','Client billing policies',false,'Apply the saved policies to a dedicated Stripe portal configuration.');}
+  }
+  const events=p.config.invoiceOnly?invoiceBillingEvents:requiredBillingEvents;
+  try{const hooks=await s.stripe.call('/webhook_endpoints','GET',{limit:100});const match=Array.isArray(hooks.data)&&hooks.data.some(h=>isObject(h)&&h.url===manifest.adminOrigin+'/api/modules/billing/hooks/stripe'&&h.livemode===(p.config.mode==='live')&&h.status==='enabled'&&h.api_version===stripeApiVersion&&Array.isArray(h.enabled_events)&&(h.enabled_events.includes('*')||events.every(e=>(h.enabled_events as unknown[]).includes(e))));add('webhook','Stripe webhook configuration',!!p.webhookSecret&&!!match,'Use the exact admin endpoint, matching signing secret, snapshot API version and required events.');}catch{add('webhook','Stripe webhook configuration',false,'Webhook read permission and a version-pinned endpoint are required.');}
   const health=await env.DB.prepare('SELECT scheduled_at,webhook_at FROM billing_setup_health WHERE scope=?').bind(billingScope(manifest,p)).first<{scheduled_at:number;webhook_at:number}>();
   add('scheduler','Background reconciliation',!!health&&health.scheduled_at>now()-600,'The owning scheduler must have completed within ten minutes.');
-  add('delivery','Signed webhook delivery',!!health&&health.webhook_at>0,'Prepare the webhook, then create a plan or apply portal policies. Stripe can prove signed delivery without a payment.');
+  add('delivery','Signed webhook delivery',!!health&&health.webhook_at>0,p.config.invoiceOnly?'Verify signed invoice event delivery to the configured endpoint.':'Prepare the webhook, then create a plan or apply portal policies. Stripe can prove signed delivery without a payment.');
   const failed=await s.sql("SELECT count(*) n FROM billing_inbox WHERE scope=? AND state='failed'").first<{n:number}>();
   const sync=await s.sql("SELECT count(*) n FROM billing_sync WHERE scope=? AND state='failed'").first<{n:number}>();
   const ops=await s.sql("SELECT count(*) n FROM billing_operations WHERE scope=? AND state<>'succeeded'").first<{n:number}>();
   add('recovery','Unresolved billing work',!failed?.n&&!sync?.n&&!ops?.n,'Reconcile failed events and incomplete operations before activation.');
   const policy=p.policies||defaultPolicies;
   for(const [id,label,value] of [['retries','Stripe retry policy',policy.retryReview],['emails','Stripe billing emails',policy.emailReview],['tax','Tax treatment',policy.taxReview]] as const)add(id,label,value.trim().length>=10,'Owner-recorded review; this does not change Stripe account settings.');
-  add('sandbox','Sandbox acceptance reviewed',policy.sandboxReviewed,'Owner confirms checkout, invoices/emails, renewals, failure/recovery and client self-service were tested.');
+  add('sandbox','Sandbox acceptance reviewed',policy.sandboxReviewed,p.config.invoiceOnly?'Owner confirms invoice issue, send, hosted payment and recovery were tested.':'Owner confirms checkout, invoices/emails, renewals, failure/recovery and client self-service were tested.');
   add('deployment','Deployment allows activation',p.config.mode==='test'||env.BILLING_LIVE_WRITES==='1','The installation deployment must permit activation; saved owner activation is also required.');
   return {ready:checks.every(c=>c.ok),checks,checkedAt:now()};
 }

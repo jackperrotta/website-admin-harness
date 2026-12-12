@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {chromium} from 'playwright';
+import {annotationFixture,listedWebsite,portal,staff} from './website-annotations-fixture.ts';
+
+test('website review enforces the website directory, staff capabilities and current company access',async t=>{
+  const f=await annotationFixture();t.after(()=>f.app.dispose());
+  const notes='/sites/'+f.site+'/notes',client=portal('a'),other=portal('b');
+  const note={id:randomUUID(),path:'/services',anchor:null,comment:'Update the service introduction.'};
+  const send=(base:string,data:unknown,cookie:string)=>f.request(base+notes,data,cookie);
+  const status=async(response:ReturnType<typeof f.request>,expected:number)=>{const r=await response;assert.equal(r.status,expected,await r.clone().text());return r;};
+  await status(f.request(staff),401);await status(f.request(staff,undefined,f.analyst),403);
+  await status(f.request(staff,undefined,f.a),401);await status(f.request(client,undefined,f.owner),401);
+  await status(f.request(staff+'/setup',{origin:'https://unknown.example.test',company:null,revision:0},f.owner),400);
+  await status(f.request(staff+'/setup',{origin:listedWebsite,company:'b',revision:0},f.owner),409);
+  await status(f.request(client+notes,note,f.a,f.origin,'https://elsewhere.example.test'),403);
+  await status(send(other,note,f.a),404);await status(send(other,note,f.b),404);
+  for(const path of ['//other.test','https://other.test','/page?secret=one','/x#token','/hello\\other','/a/../b']){
+    await status(send(client,{...note,path},f.a),400);
+  }
+  await status(send(client,{...note,anchor:{selector:'#heading'}},f.a),400);
+  await status(send(client,note,f.a),201);await status(send(client,note,f.a),200);
+  await status(send(client,{...note,comment:'Different note'},f.a),409);
+  await status(send(staff,{...note,id:randomUUID(),comment:'Internal note'},f.owner),201);
+  const view=await (await f.request(client+notes,undefined,f.a)).json() as {rows:{comment:string}[]};
+  assert.deepEqual(view.rows.map(r=>r.comment),[note.comment]);
+  assert.deepEqual(await (await f.request(staff+'/count',undefined,f.owner)).json(),{open:1});
+  await status(f.request(client+notes+'/'+note.id,{resolved:true},f.a),403);
+  await status(f.request(staff+notes+'/'+note.id,{resolved:true},f.owner),200);
+  assert.deepEqual(await (await f.request(staff+'/count',undefined,f.owner)).json(),{open:0});
+  await status(f.request(staff+notes+'/'+note.id,{resolved:false},f.owner),200);
+  await status(f.request(staff+'/setup',{origin:listedWebsite,company:'b',revision:1},f.owner),200);
+  await status(f.request(client+notes,undefined,f.a),404);
+  assert.deepEqual((await (await f.request(other+notes,undefined,f.b)).json() as {rows:unknown[]}).rows,[]);
+  await f.db.prepare("UPDATE customer_memberships SET grants='[]' WHERE scope=? AND company_id='b'").bind(f.scope).run();
+  await status(send(other,note,f.b),403);
+  await f.db.prepare('INSERT INTO admin_staff_grants(scope,user_id,permission) VALUES(?,?,?)').bind(f.scope,'analyst','annotations:notes:read').run();
+  await status(f.request(staff+'/inbox',undefined,f.analyst),200);await status(send(staff,note,f.analyst),403);
+  await status(f.request(staff+'/setup',undefined,f.analyst),403);
+  await status(f.request(staff,undefined,f.owner,'https://disabled.synthetic.test'),404);
+  await status(f.request(portal('a'),undefined,f.a,'https://disabled.synthetic.test'),404);
+  const foreign=await status(f.request(staff,undefined,f.owner,'https://other.synthetic.test'),200);
+  assert.deepEqual(await foreign.json(),{sites:[]});
+  await status(f.request(staff+notes,undefined,f.owner,'https://other.synthetic.test'),404);
+});
+
+test('a portal element selection reaches the staff inbox and a project-scoped Codex draft', {timeout:90000},async t=>{
+  const f=await annotationFixture('packages/admin',true);t.after(()=>f.app.dispose());
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const picker=await readFile('packages/admin/agent/website-annotation-picker.js','utf8');
+  const client=await browser.newContext({viewport:{width:390,height:844}});
+  const cookie=(raw:string)=>({name:raw.split('=')[0],value:raw.split('=')[1],url:f.origin});
+  await client.addCookies([cookie(f.a)]);
+  await client.route(listedWebsite+'/**',route=>route.fulfill(route.request().url().endsWith('picker.js')?{contentType:'application/javascript',body:picker}:{
+    contentType:'text/html',body:'<!doctype html><title>Test website</title><h1 id="welcome">Meet our studio</h1><script src="/picker.js" data-admin-origin="'+f.origin+'"></script>'
+  }));
+  const page=await client.newPage();await page.goto(f.origin+'/customer');
+  await page.getByRole('button',{name:'Pick an element'}).click();
+  await page.frameLocator('iframe[title="Preview of North Studio"]').frameLocator('iframe[title="Live website"]').getByRole('heading').click();
+  await page.getByText('#welcome',{exact:true}).waitFor();
+  await page.getByLabel('Requested change').fill('Change the heading to Welcome to the studio.');
+  await page.getByRole('button',{name:'Save annotation'}).click();
+  await page.getByText('Annotation saved.').waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.getByRole('button',{name:'Show on website'}).click();
+  await page.getByText('Saved element highlighted.').waitFor();
+  const operator=await browser.newContext({viewport:{width:1440,height:900}});await operator.addCookies([cookie(f.owner)]);
+  const admin=await operator.newPage();await admin.goto(f.origin+'/#website-annotations');
+  await admin.getByText('Change the heading to Welcome to the studio.').waitFor();
+  await admin.getByText('Send to Codex',{exact:true}).click();
+  await admin.getByLabel('Local website project').fill('/sites/north-studio');
+  const draft=new URL((await admin.getByRole('link',{name:'Open draft in Codex'}).getAttribute('href'))!);
+  assert.equal(draft.protocol,'codex:');assert.equal(draft.searchParams.get('path'),'/sites/north-studio');
+  const prompt=draft.searchParams.get('prompt')!;
+  for(const detail of ['#welcome','Meet our studio',listedWebsite,'Welcome to the studio','"width"'])assert.ok(prompt.includes(detail),detail);
+  await admin.getByRole('button',{name:'Mark resolved'}).click();
+  await admin.getByText('No open annotations.').waitFor();
+  await page.getByLabel('Annotation status').selectOption('resolved');
+  await page.getByRole('article').getByText('Change the heading to Welcome to the studio.').waitFor();
+  await client.unroute(listedWebsite+'/**');
+  await client.route(listedWebsite+'/**',route=>route.fulfill({contentType:'text/html',body:'<h1>Without picker</h1>'}));
+  await page.getByLabel('Page path').fill('/about');await page.getByRole('button',{name:'Load page'}).click();
+  assert.equal(await page.getByRole('button',{name:'Pick an element'}).isDisabled(),true);
+  await page.getByLabel('Requested change').fill('Revise the biography.');
+  await page.getByRole('button',{name:'Save annotation'}).click();await page.getByText('Annotation saved.').waitFor();
+  await page.getByLabel('Annotation status').selectOption('open');
+  await page.getByRole('article').getByRole('link',{name:'/about'}).waitFor();
+});

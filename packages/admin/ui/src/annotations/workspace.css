@@ -1,0 +1,25 @@
+.review-workspace, .review-notes, .review-form, .review-note, .review-pad {display: grid; gap: 1rem; min-width: 0}
+.review-workspace {max-width: 76rem}
+.review-workspace h1, .review-workspace h2, .review-workspace p {margin: 0}
+.review-bar, .review-note header, .review-route, .review-actions {display: flex; flex-wrap: wrap; align-items: center; gap: .75rem}
+.review-bar, .review-note header {justify-content: space-between}
+.review-box, .review-pad {padding: clamp(1rem, 2vw, 1.6rem)}
+.review-website, .review-form label, .review-route label, .review-handoff label {display: grid; gap: .4rem; min-width: 0; font-weight: 600}
+.review-website {max-width: 30rem}
+.review-workspace input, .review-workspace select, .review-workspace textarea {max-width: 100%; min-width: 0; padding: .65rem; font: inherit; color: inherit; background: var(--surface,#fff); border: 1px solid var(--border,#ccc); border-radius: .4rem}
+.review-workspace textarea {resize: vertical}
+.review-editor {padding: 0; overflow: hidden}
+.review-frame {width: 100%; height: clamp(22rem, 62vh, 48rem); border: 0; border-block: 1px solid var(--border,#ccc); background: white; display: block}
+.review-route {align-items: end}
+.review-route label {flex: 1 1 14rem}
+.review-route a {align-self: center}
+.review-selection {display: grid; justify-items: start; gap: .3rem; border-inline-start: 3px solid var(--accent,#605485); padding-inline-start: .8rem}
+.review-selection code, .review-comment, .review-note a, .review-note small {overflow-wrap: anywhere}
+.review-comment {white-space: pre-wrap; font-size: 1.075rem}
+.review-note time, .review-note small, .review-actions span {font-size: .85rem; color: var(--muted,#57545c)}
+.review-note > button {justify-self: start}
+.review-handoff {border-top: 1px solid var(--border,#ccc); padding-top: .75rem}
+.review-handoff summary {cursor: pointer; font-weight: 600}
+.review-handoff[open] > * + * {margin-top: .75rem}
+.review-handoff .primary {display: inline-block; text-decoration: none}
+@media (max-width: 600px) {.review-frame {height: 55vh} .review-route label {flex-basis: 100%}}

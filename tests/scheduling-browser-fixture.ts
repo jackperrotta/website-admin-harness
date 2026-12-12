@@ -29,7 +29,7 @@ export async function createSchedulingBrowserFixture(options: {port?: number; mi
   const db = await app.getD1Database('DB', 'scheduling-browser');
   const migrations=(await readdir(join(runtimeRoot,'migrations'))).filter(file=>/^\d{4}_[a-z0-9_]+\.sql$/.test(file)).sort();
   for (const file of migrations) {
-    if (Number(file.slice(0,4)) > (options.migrationsThrough??8)) continue;
+    if (Number(file.slice(0,4)) > (options.migrationsThrough??8) && !(manifest.modules.includes('jobber') && file==='0018_jobber_forms.sql')) continue;
     const sql = await readFile(join(runtimeRoot,'migrations',file), 'utf8');
     const statements = /^000[45678]/.test(file) ? sql.split('-- statement-breakpoint').map(s => s.replace(/^--.*$/gm, '').trim()).filter(Boolean) : sql.replace(/^--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean);
     for (const statement of statements) await db.prepare(statement).run();

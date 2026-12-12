@@ -19,6 +19,8 @@ Read `refs/search-console.md` before enabling Google Search Console, changing it
 
 Read `refs/chatgpt-business.md` before enabling Businesses in ChatGPT or changing its Settings, public profile, or website attribution connection.
 
+Read `refs/jobber.md` for per-client Jobber website booking and quote form configuration, pairing and verification.
+
 Read `refs/webmaster.md` before enabling or changing a Managed by Webmaster relationship, its scoped accounts, revocation or optional client billing. Management and billing remain independent.
 
 Read `refs/leads.md` for lead follow-up, full-history search, installation scoping, compatible backend migrations and read-only connections.
@@ -32,3 +34,7 @@ For repeatable client onboarding, use refs/reporting-pairing.md�s 1.4.0 Add we
 Before maintenance and publication, run the installation update check and read `refs/package-updates.md`. Prepare and test compatible pinned updates; reuse existing daily care and follow existing publication permissions. Missing release or deployed-version evidence is unknown. Never overwrite authored configuration as a kit refresh.
 
 Read `refs/email-campaigns.md` before enabling customer email, changing communication purposes, configuring native feedback, connecting website events, or editing templates/audiences. Preserve capture/send mode, exact per-business accounts, suppressions, and existing authentication and appointment mail.
+
+Read `refs/customers.md` before enabling a customer portal, giving staff access to company contacts, accepting private artwork or linking company invoices. Review the installation’s mail, storage, provider and migration settings individually.
+
+Read `refs/website-annotations.md` before connecting a website to client review or handing portal feedback to a Codex project.

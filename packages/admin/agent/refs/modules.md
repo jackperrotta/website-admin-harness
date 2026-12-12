@@ -10,7 +10,23 @@ The Worker routes `/api/modules/MODULE_ID` and its child paths to the module onl
 
 The current capability vocabulary is intentionally small. Add a new capability to contracts and the role mapping with tests when a new business task requires it; do not reuse an unrelated capability to gain access. Agent-generated scaffolds default to read-only until their permissions and schema are reviewed.
 
-Return JSON with `{rows: [...]}` for the built-in list renderer. Each row has a stable `id` and a human-readable `title` or `name`. The Work queue example has a dedicated interface, an additive migration, and separate read/write capabilities. More elaborate visualizations are compiled into the UI package through source changes.
+Return JSON with `{rows: [...]}` for the built-in list renderer. Each row has a stable `id` and a human-readable `title` or `name`. The Work queue example has a dedicated interface, an additive migration, and separate read/write capabilities.
+
+For a custom screen, import `mountAdmin` from `@tryvitris/website-admin-harness/ui` and its stylesheet from `@tryvitris/website-admin-harness/ui/styles.css`. Provide a `ui/index.html` with a root element and a local module entry, install Vite as an installation dev dependency, then run `vitris-admin build-ui --dir INSTALLATION`. The command builds into the installation’s `public` directory by default. Set `--out` to another installation-relative directory for an isolated build. Use React and React DOM from the installation’s dependency tree.
+
+```tsx
+import {mountAdmin} from '@tryvitris/website-admin-harness/ui';
+import '@tryvitris/website-admin-harness/ui/styles.css';
+
+mountAdmin(document.getElementById('root')!, {
+  moduleIds: ['advertisers'],
+  screens: [{id: 'advertisers', load: () => import('./advertisers.tsx')}],
+});
+```
+
+Screen components receive `AdminScreenProps` with the authorized module metadata, query parameters, theme, a permission check, same-module navigation and a scoped JSON request helper. Worker handlers still check authority with `require`. A module can declare namespaced `staffPermissions` with role defaults using `namespace:resource:action` keys. Assign declarations to one installed module and use the grant from related enabled modules as needed. The owner can make additional grants to named local staff. Core IDs and built-in rich screens are reserved. No custom entry is needed to use the packaged stock UI and row renderer.
+
+For customer API extensions, register `customerPermissions` and `handleCustomer` on a trusted module. The Worker resolves the active customer and company before invoking the handler under `/api/customer/companies/COMPANY_ID/modules/MODULE_ID`. Require the appropriate customer permission for each action, query within the supplied company scope, and recheck before returning a sensitive result from an upstream request. Fence customer writes with current membership inside the database transaction. See [Customer accounts](customers.md).
 
 Filter records by `manifest.site.id`. Bind SQL parameters. Bound request bodies and validate all writable fields in the handler. Do not log tokens, form contents, customer email bodies, or raw network addresses. Generic modules are trusted code, not a security sandbox; installing source grants access to the installation's bindings.
 

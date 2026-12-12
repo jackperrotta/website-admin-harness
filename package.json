@@ -19,6 +19,7 @@
     "release:verify": "node --experimental-strip-types scripts/verify-registry-install.ts",
     "scheduling:preview": "npm run build && node --experimental-strip-types scripts/scheduling-preview.ts",
     "booking:preview": "npm run build && node --experimental-strip-types scripts/booking-preview.ts",
+    "annotations:preview": "npm run build && node --experimental-strip-types scripts/annotations-preview.ts",
     "vitris:preview": "npm run build && node --experimental-strip-types scripts/vitris-preview.ts",
     "vitris:signin": "node --experimental-strip-types scripts/vitris-signin.ts",
     "billing:preview": "npm run build && node --experimental-strip-types scripts/billing-preview.ts",
